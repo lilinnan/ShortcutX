@@ -37,8 +37,9 @@ public final class FridaStore {
     private static final String PREF = "shortcutx_frida_scripts";
     private static final String KEY_PACKAGES = "packages";
     private static final String ASSET_JAVA_BRIDGE = "frida_java_bridge.js";
-    /** Reserved per-script XML storing Frida bridge tokens (not accessible to JS scripts). */
-    public static final String TOKENS_FILE_NAME = "frida_tokens.xml";
+    /** Reserved per-script XML for internal framework data (tokens, future flags; never exposed to JS). */
+    public static final String INTERNAL_FILE_NAME = "internal.xml";
+    private static final String KEY_TOKEN_PREFIX = "frida_token.";
     /** Filename prefix for per-script Frida extensions: {@code frida_<pkg>.js}. */
     public static final String EXT_FILE_PREFIX = "frida_";
 
@@ -109,24 +110,24 @@ public final class FridaStore {
         }
     }
 
-    public static File getOwnerTokensFile(Context context, String scriptId) {
+    public static File getOwnerInternalFile(Context context, String scriptId) {
         File dir = ScriptStore.getScriptDir(context, scriptId);
-        return dir == null ? null : new File(dir, TOKENS_FILE_NAME);
+        return dir == null ? null : new File(dir, INTERNAL_FILE_NAME);
     }
 
     public static String getOwnerToken(Context context, String scriptId, String pkg) {
         if (pkg == null || pkg.trim().isEmpty()) return null;
         synchronized (LOCK) {
-            Map<String, String> map = readTokensXmlLocked(getOwnerTokensFile(context, scriptId));
-            String t = map.get(pkg.trim());
+            Map<String, String> map = readTokensXmlLocked(getOwnerInternalFile(context, scriptId));
+            String t = map.get(KEY_TOKEN_PREFIX + pkg.trim());
             return (t == null || t.isEmpty()) ? null : t;
         }
     }
 
     private static String ensureOwnerToken(Context context, String scriptId, String pkg) {
-        String key = pkg.trim();
+        String key = KEY_TOKEN_PREFIX + pkg.trim();
         synchronized (LOCK) {
-            File f = getOwnerTokensFile(context, scriptId);
+            File f = getOwnerInternalFile(context, scriptId);
             Map<String, String> map = readTokensXmlLocked(f);
             String existing = map.get(key);
             if (existing != null && !existing.isEmpty()) return existing;
@@ -140,9 +141,9 @@ public final class FridaStore {
     private static void removeOwnerToken(Context context, String scriptId, String pkg) {
         if (pkg == null || pkg.trim().isEmpty()) return;
         synchronized (LOCK) {
-            File f = getOwnerTokensFile(context, scriptId);
+            File f = getOwnerInternalFile(context, scriptId);
             Map<String, String> map = readTokensXmlLocked(f);
-            if (map.remove(pkg.trim()) != null) {
+            if (map.remove(KEY_TOKEN_PREFIX + pkg.trim()) != null) {
                 if (map.isEmpty()) {
                     if (f != null && f.exists()) //noinspection ResultOfMethodCallIgnored
                         f.delete();
@@ -273,7 +274,7 @@ public final class FridaStore {
         return new File(dir, EXT_FILE_PREFIX + safePkg + ".js");
     }
 
-    /** Saves a per-script Frida extension at {@code files/<scriptId>/frida_<pkg>.js} and stores its token in {@code frida_tokens.xml}. */
+    /** Saves a per-script Frida extension at {@code files/<scriptId>/frida_<pkg>.js} and stores its token in {@code internal.xml}. */
     public static void setScriptForOwner(Context context, String scriptId, String pkg, String jsCode) throws Exception {
         File target = getOwnerScriptFile(context, scriptId, pkg);
         if (target == null) {
