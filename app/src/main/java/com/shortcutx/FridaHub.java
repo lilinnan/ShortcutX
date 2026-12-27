@@ -380,20 +380,33 @@ public final class FridaHub {
     // ---------------------------------------------------------------------
 
     static String statusJson(Context context, String pkg) {
+        return statusJson(context, null, pkg);
+    }
+
+    static String statusJson(Context context, String ownerScriptId, String pkg) {
         JSONObject out = new JSONObject();
         try {
-            String script = FridaStore.getScript(context, pkg);
+            String script;
+            long updatedAt;
+            if (ownerScriptId != null && !ownerScriptId.isEmpty()) {
+                script = FridaStore.getScriptForOwner(context, ownerScriptId, pkg);
+                java.io.File extFile = FridaStore.getOwnerScriptFile(context, ownerScriptId, pkg);
+                updatedAt = (extFile != null && extFile.exists()) ? extFile.lastModified() : 0;
+            } else {
+                script = FridaStore.getScript(context, pkg);
+                updatedAt = FridaStore.getUpdatedAt(context, pkg);
+            }
             out.put("ok", true);
             out.put("pkg", pkg);
             out.put("configured", script != null);
             out.put("scriptLength", script == null ? 0 : script.length());
-            out.put("updatedAt", FridaStore.getUpdatedAt(context, pkg));
+            out.put("updatedAt", updatedAt);
             boolean alive = isAliveChecked(context, pkg);
             Long ts = LAST_SEEN.get(pkg);
             out.put("alive", alive);
             out.put("lastSeenAgoMs", ts == null ? -1 : Math.max(0, System.currentTimeMillis() - ts));
             String handlers = HANDLERS.get(pkg);
-            out.put("handlers", handlers == null ? new JSONArray() : new JSONArray(handlers));
+            out.put("handlers", filterHandlersForOwner(handlers, ownerScriptId));
             if (!alive) {
                 out.put("hint", "启动目标 App 后注入脚本才会就绪；请确认已在 LSPosed/Vector 中把 " + pkg + " 加入 ShortcutX 作用域");
             }
@@ -407,10 +420,38 @@ public final class FridaHub {
         return out.toString();
     }
 
+    private static JSONArray filterHandlersForOwner(String handlersRaw, String ownerScriptId) {
+        JSONArray result = new JSONArray();
+        if (handlersRaw == null) return result;
+        try {
+            JSONArray all = new JSONArray(handlersRaw);
+            if (ownerScriptId == null || ownerScriptId.isEmpty()) {
+                return all;
+            }
+            String prefix = ownerScriptId + "_";
+            for (int i = 0; i < all.length(); i++) {
+                String h = all.optString(i, "");
+                if (h.startsWith("__")) {
+                    result.put(h);
+                } else if (h.startsWith(prefix)) {
+                    result.put(h.substring(prefix.length()));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return result;
+    }
+
     static String listJson(Context context) {
+        return listJson(context, null);
+    }
+
+    static String listJson(Context context, String ownerScriptId) {
         JSONObject out = new JSONObject();
         try {
-            JSONArray packages = FridaStore.listPackages(context);
+            JSONArray packages = (ownerScriptId != null && !ownerScriptId.isEmpty())
+                    ? FridaStore.listPackagesForOwner(context, ownerScriptId)
+                    : FridaStore.listPackages(context);
             for (int i = 0; i < packages.length(); i++) {
                 JSONObject p = packages.getJSONObject(i);
                 String pkg = p.getString("pkg");
@@ -420,10 +461,7 @@ public final class FridaHub {
                 p.put("lastSeenAgoMs", ts == null ? -1 : Math.max(0, System.currentTimeMillis() - ts));
                 String handlers = HANDLERS.get(pkg);
                 if (handlers != null) {
-                    try {
-                        p.put("handlers", new JSONArray(handlers));
-                    } catch (Exception ignored) {
-                    }
+                    p.put("handlers", filterHandlersForOwner(handlers, ownerScriptId));
                 }
             }
             out.put("ok", true);

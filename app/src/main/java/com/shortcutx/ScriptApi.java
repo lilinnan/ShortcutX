@@ -2783,12 +2783,12 @@ public class ScriptApi {
 
     /** 查看已配置 App 的运行状态 / 已注册处理函数列表。返回 JSON。 */
     public String fridaStatus(String packageName) {
-        return FridaHub.statusJson(mContext, packageName == null ? "" : packageName.trim());
+        return FridaHub.statusJson(mContext, mScriptId, packageName == null ? "" : packageName.trim());
     }
 
     /** 列出所有已配置注入脚本的 App 及运行状态。返回 JSON。 */
     public String fridaList() {
-        return FridaHub.listJson(mContext);
+        return FridaHub.listJson(mContext, mScriptId);
     }
 
     private String scopedFridaMethod(String method) {
