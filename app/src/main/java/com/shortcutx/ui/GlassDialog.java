@@ -47,13 +47,13 @@ public final class GlassDialog {
             Context ctx, String title, final String[] items, final OnPick onPick, final Runnable onCancel
     ) {
         final boolean light = ThemeManager.isLight(ctx);
-        final Dialog dialog = createBaseDialog(ctx, Gravity.BOTTOM);
+        final Dialog dialog = createBaseDialog(ctx, Gravity.CENTER);
 
         LinearLayout wrapper = new LinearLayout(ctx);
         wrapper.setOrientation(LinearLayout.VERTICAL);
-        wrapper.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 12), UiKit.dp(ctx, 12), UiKit.dp(ctx, 18));
+        wrapper.setPadding(UiKit.dp(ctx, 32), UiKit.dp(ctx, 24), UiKit.dp(ctx, 32), UiKit.dp(ctx, 24));
 
-        // Main options glass card
+        // Unified centered frosted glass menu card
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(UiKit.glassSurface(ctx,
@@ -65,10 +65,11 @@ public final class GlassDialog {
         if (!TextUtils.isEmpty(title)) {
             TextView t = new TextView(ctx);
             t.setText(title);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            t.setTextColor(ThemeManager.textMuted(light));
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextColor(ThemeManager.textPrimary(light));
             t.setGravity(Gravity.CENTER);
-            t.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 13), UiKit.dp(ctx, 18), UiKit.dp(ctx, 13));
+            t.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 16), UiKit.dp(ctx, 18), UiKit.dp(ctx, 14));
             card.addView(t);
             card.addView(hairline(ctx, light));
         }
@@ -83,11 +84,11 @@ public final class GlassDialog {
 
             TextView row = new TextView(ctx);
             row.setText(label);
-            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             row.setTextColor(destructive ? ThemeManager.DANGER : ThemeManager.textPrimary(light));
             row.setGravity(Gravity.CENTER);
             row.setLineSpacing(UiKit.dp(ctx, 2), 1f);
-            row.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 15), UiKit.dp(ctx, 18), UiKit.dp(ctx, 15));
+            row.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 14), UiKit.dp(ctx, 18), UiKit.dp(ctx, 14));
             UiKit.applyPressEffect(row, light);
             row.setOnClickListener(v -> {
                 dialog.dismiss();
@@ -100,40 +101,22 @@ public final class GlassDialog {
             ScrollView scroll = new ScrollView(ctx);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.addView(list);
-            int maxH = (int) (ctx.getResources().getDisplayMetrics().heightPixels * 0.52f);
+            int maxH = (int) (ctx.getResources().getDisplayMetrics().heightPixels * 0.50f);
             card.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
         } else {
             card.addView(list);
         }
 
-        wrapper.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // Separated WeChat-style Cancel glass card
-        LinearLayout cancelCard = new LinearLayout(ctx);
-        cancelCard.setOrientation(LinearLayout.VERTICAL);
-        cancelCard.setBackground(UiKit.glassSurface(ctx,
-                light ? 0xF5FFFFFF : 0xF21C1E22,
-                light ? 0xEEF5F6F8 : 0xF215171A,
-                ThemeManager.cardStroke(light), 18));
-        UiKit.applyRoundedOutline(cancelCard, UiKit.dp(ctx, 18));
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cLp.setMargins(0, UiKit.dp(ctx, 8), 0, 0);
-
-        TextView cancelBtn = new TextView(ctx);
-        cancelBtn.setText("取消");
-        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        cancelBtn.setTextColor(ThemeManager.textSecondary(light));
-        cancelBtn.setGravity(Gravity.CENTER);
-        cancelBtn.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 15), UiKit.dp(ctx, 18), UiKit.dp(ctx, 15));
-        UiKit.applyPressEffect(cancelBtn, light);
+        card.addView(hairline(ctx, light));
+        TextView cancelBtn = makeModalBtn(ctx, "取消", ThemeManager.textSecondary(light), false, light);
         cancelBtn.setOnClickListener(v -> {
             dialog.dismiss();
             if (onCancel != null) onCancel.run();
         });
-        cancelCard.addView(cancelBtn);
-        wrapper.addView(cancelCard, cLp);
+        card.addView(cancelBtn);
+
+        wrapper.addView(card, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         if (onCancel != null) {
             dialog.setOnCancelListener(d -> onCancel.run());
@@ -142,7 +125,7 @@ public final class GlassDialog {
         dialog.setContentView(wrapper);
         dialog.show();
         applyFullWidth(dialog);
-        animateSlideUp(wrapper, UiKit.dp(ctx, 26));
+        animatePopIn(card);
         return dialog;
     }
 
