@@ -1,8 +1,10 @@
 package com.shortcutx;
 
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.util.Log;
 
 import com.shortcutx.frida.FridaScriptBuilder;
@@ -78,11 +80,19 @@ public class FridaScriptReceiver extends BroadcastReceiver {
                         tmp.renameTo(outFile);
                     }
                     String safePkg = sanitizePkg(pkg);
+                    Uri scriptUri = Uri.parse("content://" + ScriptDispatchProvider.AUTHORITY + "/frida_script/" + safePkg);
+                    try {
+                        app.grantUriPermission(pkg, scriptUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "grantUriPermission failed for " + pkg + ": " + t.getMessage());
+                    }
                     reply.putExtra("hasScript", true);
-                    reply.putExtra("scriptUri", "content://" + ScriptDispatchProvider.AUTHORITY + "/frida_script/" + safePkg);
+                    reply.putExtra("scriptUri", scriptUri.toString());
                     reply.putExtra("scriptSize", fullScript.length());
                     reply.putExtra("token", FridaStore.getToken(app, pkg));
                     reply.putExtra("moduleApk", app.getApplicationInfo().sourceDir);
+                    reply.setClipData(ClipData.newRawUri("frida_script", scriptUri));
+                    reply.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 } else {
                     reply.putExtra("hasScript", false);
                 }

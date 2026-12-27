@@ -121,7 +121,8 @@
         <provider
             android:name=".ScriptDispatchProvider"
             android:authorities="com.shortcutx.provider"
-            android:exported="true" />
+            android:exported="true"
+            android:grantUriPermissions="true" />
 
         <!-- Hands the configured Frida handler script to target Apps (injected via LSPosed) -->
         <receiver
