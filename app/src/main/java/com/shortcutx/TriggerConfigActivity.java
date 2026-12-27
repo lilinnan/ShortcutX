@@ -357,50 +357,69 @@ public class TriggerConfigActivity extends Activity {
             renderAll();
         });
         lockGroup.addView(lockRow);
+        mContent.addView(lockGroup);
+
+        // 2b. Lockscreen trigger mode (exact same inline pattern as section 1, no popup, no multi-menu)
         if (!rule.allowOnLockscreen) {
-            lockGroup.addView(UiKit.makeInsetDivider(this, mLight));
-            String lsName = "什么都不处理";
-            int lsColor = ThemeManager.textMuted(mLight);
-            if (TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT.equals(rule.lockscreenScriptId)) {
-                lsName = "系统默认逻辑";
-                lsColor = ThemeManager.accent(mLight);
-            } else if (!TextUtils.isEmpty(rule.lockscreenScriptId)
-                    && !TriggerRuleStore.SPECIAL_MULTI_MENU.equals(rule.lockscreenScriptId)) {
-                ScriptItem lsItem = ScriptStore.findById(this, rule.lockscreenScriptId);
-                if (lsItem != null) {
-                    lsName = lsItem.name;
-                    lsColor = ThemeManager.accent(mLight);
-                }
-            }
-            LinearLayout lsRow = UiKit.makeListRow(
-                    this, mLight,
-                    "锁屏后执行", null,
-                    lsName, lsColor,
-                    true
-            );
-            lsRow.setOnClickListener(v -> {
-                List<ScriptItem> lsScripts = ScriptStore.getAll(this);
-                String[] opts = new String[lsScripts.size() + 2];
-                opts[0] = "什么都不处理";
-                opts[1] = "系统默认逻辑";
-                for (int i = 0; i < lsScripts.size(); i++) {
-                    opts[i + 2] = lsScripts.get(i).name;
-                }
-                GlassDialog.showMenu(this, "锁屏后执行（不支持快捷菜单）", opts, which -> {
-                    if (which == 0) rule.lockscreenScriptId = "";
-                    else if (which == 1) rule.lockscreenScriptId = TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT;
-                    else rule.lockscreenScriptId = lsScripts.get(which - 2).id;
-                    TriggerRuleStore.save(this, mAction, rule);
-                    syncLockscreenSystemDefault(rule);
-                    if (which == 1) {
+            boolean lockIsScript = !TextUtils.isEmpty(rule.lockscreenScriptId)
+                    && !TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT.equals(rule.lockscreenScriptId)
+                    && !TriggerRuleStore.SPECIAL_MULTI_MENU.equals(rule.lockscreenScriptId);
+
+            mContent.addView(UiKit.makeSectionHeader(this, mLight, "锁屏触发方式"));
+            LinearLayout lsModeGroup = UiKit.makeGroupCard(this, mLight);
+            String[] lsModeNames = {"系统默认", "执行脚本"};
+            for (int i = 0; i < lsModeNames.length; i++) {
+                final int idx = i;
+                if (i > 0) lsModeGroup.addView(UiKit.makeInsetDivider(this, mLight));
+                boolean selected = (idx == 0) ? !lockIsScript : lockIsScript;
+                LinearLayout row = UiKit.makeListRow(
+                        this, mLight,
+                        lsModeNames[i], null,
+                        selected ? "✓" : "", ThemeManager.accent(mLight),
+                        false
+                );
+                row.setOnClickListener(v -> {
+                    if (idx == 0) {
+                        rule.lockscreenScriptId = TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT;
+                        TriggerRuleStore.save(this, mAction, rule);
+                        syncLockscreenSystemDefault(rule);
                         Toast.makeText(this, "已设为系统默认（Hook 生效需重启手机）", Toast.LENGTH_SHORT).show();
+                    } else if (!lockIsScript && !scripts.isEmpty()) {
+                        rule.lockscreenScriptId = scripts.get(0).id;
+                        TriggerRuleStore.save(this, mAction, rule);
+                        syncLockscreenSystemDefault(rule);
                     }
                     renderAll();
                 });
-            });
-            lockGroup.addView(lsRow);
+                lsModeGroup.addView(row);
+            }
+            mContent.addView(lsModeGroup);
+
+            if (lockIsScript) {
+                mContent.addView(UiKit.makeSectionHeader(this, mLight, "锁屏执行脚本"));
+                LinearLayout lsScriptGroup = UiKit.makeGroupCard(this, mLight);
+                for (int i = 0; i < scripts.size(); i++) {
+                    if (i > 0) lsScriptGroup.addView(UiKit.makeInsetDivider(this, mLight));
+                    final ScriptItem s = scripts.get(i);
+                    boolean chosen = s.id.equals(rule.lockscreenScriptId);
+                    LinearLayout row = UiKit.makeListRow(
+                            this, mLight,
+                            s.name, null,
+                            chosen ? "✓" : "", ThemeManager.accent(mLight),
+                            false
+                    );
+                    row.setOnClickListener(v -> {
+                        rule.lockscreenScriptId = s.id;
+                        TriggerRuleStore.save(this, mAction, rule);
+                        syncLockscreenSystemDefault(rule);
+                        Toast.makeText(this, "锁屏已绑定 " + s.name, Toast.LENGTH_SHORT).show();
+                        renderAll();
+                    });
+                    lsScriptGroup.addView(row);
+                }
+                mContent.addView(lsScriptGroup);
+            }
         }
-        mContent.addView(lockGroup);
 
         // 3. Foreground App / Activity overrides (Whitelist/Override)
         mContent.addView(UiKit.makeSectionHeader(this, mLight, "指定页面覆盖"));
