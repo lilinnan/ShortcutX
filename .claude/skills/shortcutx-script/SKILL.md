@@ -74,6 +74,7 @@ function main(ctx) {
   - `slider` / `range`：滑块（`min`, `max`, `step`, `unit`, `defaultValue`）
   - `switch` / `toggle` / `bool`：开关项（`defaultValue: "true"/"false"`，点击翻转并返回新值；设 `onConfirm: "stay"` 可原地切换不关闭）
   - `select` / `radio` / `single`：单选子页面（`options: [...]`, `defaultValue`），点击进入当前弹窗内的单选列表页，选中后配合 `onConfirm: "back"` 自动更新上级预览并返回上一级，无需关闭重开！
+  - `form`：同页多字段表单子页面（`fields: [...]`，支持 `input`/`password`/`number`/`decimal`/`switch`/`slider`），直接在当前弹窗内平滑切换到多字段编辑页；点确定且 `onConfirm: "back"` 时会把所有字段键值自动合并进 `values` 并返回上一级！
   - `multi` / `checkbox`：多选列表（`options: [...]`, `defaultValue` 为逗号分隔或数组；`menuEx` 额外返回 `selected` 数组）
   - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）

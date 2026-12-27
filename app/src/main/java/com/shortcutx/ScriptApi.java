@@ -396,6 +396,12 @@ public class ScriptApi {
                     if (opts == null) opts = o.opt("children");
                     n.options = parseStringList(opts);
                 }
+                if (OverlayDialogActivity.TYPE_FORM.equals(n.type)) {
+                    Object fl = o.opt("fields");
+                    if (fl == null) fl = o.opt("items");
+                    if (fl == null) fl = o.opt("children");
+                    n.fields = parseMenuNodes(fl, depth + 1);
+                }
             } else if (depth < OverlayDialogActivity.MAX_PARSE_DEPTH) {
                 Object ch = o.opt("children");
                 if (ch == null) ch = o.opt("items");
@@ -445,6 +451,12 @@ public class ScriptApi {
                     if (opts == null || opts == org.mozilla.javascript.Scriptable.NOT_FOUND) opts = s.get("items", s);
                     if (opts == null || opts == org.mozilla.javascript.Scriptable.NOT_FOUND) opts = s.get("children", s);
                     n.options = parseStringList(opts);
+                }
+                if (OverlayDialogActivity.TYPE_FORM.equals(n.type)) {
+                    Object fl = s.get("fields", s);
+                    if (fl == null || fl == org.mozilla.javascript.Scriptable.NOT_FOUND) fl = s.get("items", s);
+                    if (fl == null || fl == org.mozilla.javascript.Scriptable.NOT_FOUND) fl = s.get("children", s);
+                    n.fields = parseMenuNodes(fl, depth + 1);
                 }
             } else if (depth < OverlayDialogActivity.MAX_PARSE_DEPTH) {
                 Object ch = s.get("children", s);
@@ -507,6 +519,8 @@ public class ScriptApi {
             case "choice":
             case "list":
                 return OverlayDialogActivity.TYPE_SELECT;
+            case "form":
+                return OverlayDialogActivity.TYPE_FORM;
             case "color":
             case "colour":
                 return OverlayDialogActivity.TYPE_COLOR;

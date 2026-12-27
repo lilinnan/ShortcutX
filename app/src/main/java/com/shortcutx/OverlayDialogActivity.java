@@ -159,6 +159,7 @@ public class OverlayDialogActivity extends Activity {
     public static final String TYPE_SWITCH = "switch";
     public static final String TYPE_MULTI = "multi";
     public static final String TYPE_SELECT = "select";
+    public static final String TYPE_FORM = "form";
     public static final String TYPE_COLOR = "color";
     public static final String TYPE_RATING = "rating";
 
@@ -193,6 +194,7 @@ public class OverlayDialogActivity extends Activity {
         public boolean hasMin = false;
         public boolean hasMax = false;
         public List<String> options;
+        public List<MenuNode> fields;
         public List<MenuNode> children;
 
         public boolean isInteractiveLeaf() {
@@ -1143,6 +1145,10 @@ public class OverlayDialogActivity extends Activity {
             if (node.options != null) return node.options.size() + " 项";
             return "";
         }
+        if (TYPE_FORM.equals(node.type)) {
+            if (node.fields != null) return node.fields.size() + " 项";
+            return "";
+        }
         return def;
     }
 
@@ -1171,6 +1177,9 @@ public class OverlayDialogActivity extends Activity {
                 break;
             case TYPE_SELECT:
                 renderSelectStep(node);
+                break;
+            case TYPE_FORM:
+                renderFormStep(node);
                 break;
             case TYPE_COLOR:
                 renderColorStep(node);
@@ -1520,6 +1529,130 @@ public class OverlayDialogActivity extends Activity {
 
         capScrollHeight(opts.size() > 7);
         renderTreeFooter(false, node, null);
+    }
+
+    private void renderFormStep(final MenuNode node) {
+        final List<MenuNode> fields = node.fields != null ? node.fields : new ArrayList<>();
+        LinearLayout formBody = new LinearLayout(this);
+        formBody.setOrientation(LinearLayout.VERTICAL);
+        formBody.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
+
+        addSubtitleIfPresent(formBody, node);
+
+        final List<String> keys = new ArrayList<>();
+        final List<Runnable> readers = new ArrayList<>();
+        final String[] values = new String[fields.size()];
+
+        for (int i = 0; i < fields.size(); i++) {
+            final int idx = i;
+            final MenuNode f = fields.get(i);
+            final String key = !TextUtils.isEmpty(f.key)
+                    ? f.key : (TextUtils.isEmpty(f.title) ? "field_" + i : f.title);
+            keys.add(key);
+            // Prefer previously collected value so reopening the form preserves edits
+            String initVal = mCollectedValues.containsKey(key)
+                    ? mCollectedValues.get(key)
+                    : (f.defaultValue == null ? "" : f.defaultValue);
+            values[i] = initVal;
+
+            if (TYPE_SWITCH.equals(f.type)) {
+                final boolean[] state = {parseBool(initVal, false)};
+                values[i] = String.valueOf(state[0]);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
+                TextView lbl = new TextView(this);
+                lbl.setText(f.title);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                lbl.setTextColor(ThemeManager.textPrimary(mLight));
+                row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                final FrameLayout[] swRef = {UiKit.makeToggleSwitch(this, mLight, state[0])};
+                row.addView(swRef[0]);
+                row.setOnClickListener(v -> {
+                    state[0] = !state[0];
+                    values[idx] = String.valueOf(state[0]);
+                    int trackIdx = row.indexOfChild(swRef[0]);
+                    if (trackIdx >= 0) {
+                        row.removeViewAt(trackIdx);
+                        swRef[0] = UiKit.makeToggleSwitch(this, mLight, state[0]);
+                        row.addView(swRef[0], trackIdx);
+                    }
+                });
+                formBody.addView(row);
+                readers.add(null);
+            } else {
+                final TextView lbl = new TextView(this);
+                lbl.setText(f.title);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                lbl.setTextColor(ThemeManager.textMuted(mLight));
+                lbl.setPadding(UiKit.dp(this, 2), UiKit.dp(this, i == 0 ? 0 : 8), 0, UiKit.dp(this, 4));
+                formBody.addView(lbl);
+
+                if (TYPE_SLIDER.equals(f.type)) {
+                    final double min = f.hasMin ? f.min : 0;
+                    final double max = f.hasMax ? f.max : 100;
+                    final double step = f.step > 0 ? f.step : 1;
+                    final int steps = Math.max(1, (int) Math.round((max - min) / step));
+                    final String unit = f.unit == null ? "" : f.unit;
+                    double init = min;
+                    try {
+                        if (!TextUtils.isEmpty(initVal)) init = Double.parseDouble(initVal);
+                    } catch (Throwable ignored) {
+                    }
+                    init = Math.max(min, Math.min(max, init));
+                    int prog = (int) Math.round((init - min) / step);
+                    values[i] = formatNum(min + prog * step);
+                    lbl.setText(f.title + " · " + values[i] + unit);
+
+                    SeekBar bar = new SeekBar(this);
+                    bar.setMax(steps);
+                    bar.setProgress(prog);
+                    bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                        @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                            values[idx] = formatNum(min + p * step);
+                            lbl.setText(f.title + " · " + values[idx] + unit);
+                        }
+                        @Override public void onStartTrackingTouch(SeekBar s) {}
+                        @Override public void onStopTrackingTouch(SeekBar s) {}
+                    });
+                    formBody.addView(bar);
+                    readers.add(null);
+                } else {
+                    boolean isPwd = TYPE_PASSWORD.equals(f.type);
+                    boolean isNum = TYPE_NUMBER.equals(f.type) || TYPE_DECIMAL.equals(f.type);
+                    boolean dec = TYPE_DECIMAL.equals(f.type);
+                    final EditText et = makeStyledInput(f.hint, initVal, isPwd, isNum, dec);
+                    if (!isPwd && !isNum && !f.multiline) {
+                        et.setSingleLine(true);
+                    } else if (!isPwd && !isNum) {
+                        et.setSingleLine(true);
+                    }
+                    if (mActiveTreeInput == null) mActiveTreeInput = et;
+                    formBody.addView(et, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    readers.add(() -> values[idx] = et.getText().toString());
+                }
+            }
+        }
+
+        mTreeListContainer.addView(formBody);
+        capScrollHeight(fields.size() > 4);
+        renderTreeFooter(true, node, () -> {
+            JSONObject obj = new JSONObject();
+            for (int i = 0; i < keys.size(); i++) {
+                if (readers.get(i) != null) readers.get(i).run();
+                String k = keys.get(i);
+                String v = values[i];
+                mCollectedValues.put(k, v);
+                fields.get(i).defaultValue = v;
+                try {
+                    obj.put(k, v);
+                } catch (Throwable ignored) {
+                }
+            }
+            finishWithTreePick(node, obj.toString(), null);
+        });
     }
 
     private void renderColorStep(final MenuNode node) {
