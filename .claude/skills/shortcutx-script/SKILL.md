@@ -77,6 +77,14 @@ function main(ctx) {
   - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
   - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
+- 更多 UI 弹窗 API（均居中毛玻璃样式、免悬浮窗权限）：
+  - `api.showLoading(title, message?)` / `api.updateLoading(message, title?)` / `api.hideLoading()`：非阻塞加载动画弹窗
+  - `api.showProgress(title, max?, message?)` / `api.updateProgress(current, message?, max?)` / `api.hideProgress()`：非阻塞水平进度条弹窗
+  - `api.showResult(title, message, status?)`：状态结果卡（`success` / `error` / `warn` / `info`）
+  - `api.showText(title, text)`：可滚动、可一键复制的等宽文本展示框
+  - `api.showImage(imagePath, title?, message?)`：本地图片/截图预览确认弹窗，返回布尔值
+  - `api.countdown(title, message, seconds)`：倒计时自动执行弹窗，点取消返回 `false`
+  - `api.form(title, fields)`：单页多字段表单（`input`/`password`/`number`/`decimal`/`switch`/`slider`），返回 JSON 对象字符串 `{ key: value, ... }`，取消返回 `""`
 - **Rhino ES6 限制**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
   **禁止** `async/await`、可选链 `?.`、空值合并 `??`、`console.log`、`setTimeout`、`Promise`、ES2020+ 新语法。
   等待用 `api.sleep(毫秒)`；写日志用 `api.log()`。

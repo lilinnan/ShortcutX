@@ -2,11 +2,18 @@ package com.shortcutx;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -23,7 +30,9 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.DatePicker;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -31,11 +40,14 @@ import android.widget.TimePicker;
 import android.widget.Toast;
 
 import com.shortcutx.ui.NavIconView;
+import com.shortcutx.ui.OverlayDialogViews;
 import com.shortcutx.ui.ThemeManager;
 import com.shortcutx.ui.UiKit;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.lang.ref.WeakReference;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -71,6 +83,67 @@ public class OverlayDialogActivity extends Activity {
     public static final String MODE_CONFIRM = "confirm";
     public static final String MODE_PROMPT = "prompt";
     public static final String MODE_TREE_MENU = "tree_menu";
+    public static final String MODE_LOADING = "loading";
+    public static final String MODE_PROGRESS = "progress";
+    public static final String MODE_RESULT = "result";
+    public static final String MODE_TEXT = "text_view";
+    public static final String MODE_IMAGE = "image_preview";
+    public static final String MODE_COUNTDOWN = "countdown";
+    public static final String MODE_FORM = "form";
+
+    public static final String EXTRA_STATUS = "status";
+    public static final String EXTRA_IMAGE_PATH = "image_path";
+    public static final String EXTRA_SECONDS = "seconds";
+    public static final String EXTRA_MAX = "max";
+
+    private static volatile WeakReference<OverlayDialogActivity> sActiveLoader = new WeakReference<>(null);
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
+    public static void updateActiveLoading(final String message, final String title) {
+        MAIN_HANDLER.post(() -> {
+            OverlayDialogActivity act = sActiveLoader.get();
+            if (act == null || act.isFinishing() || act.isDestroyed()) return;
+            if (title != null && !title.isEmpty() && act.mLoaderTitle != null) {
+                act.mLoaderTitle.setText(title);
+            }
+            if (message != null && act.mLoaderMsg != null) {
+                act.mLoaderMsg.setText(message);
+                act.mLoaderMsg.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+        });
+    }
+
+    public static void updateActiveProgress(final int current, final String message, final int maxOverride) {
+        MAIN_HANDLER.post(() -> {
+            OverlayDialogActivity act = sActiveLoader.get();
+            if (act == null || act.isFinishing() || act.isDestroyed()) return;
+            if (maxOverride > 0) act.mProgressMax = maxOverride;
+            int max = Math.max(1, act.mProgressMax);
+            int cur = Math.max(0, Math.min(max, current));
+            if (act.mProgressBar != null) {
+                act.mProgressBar.setMax(max);
+                act.mProgressBar.setProgress(cur);
+            }
+            if (act.mProgressPct != null) {
+                int pct = Math.round(cur * 100f / max);
+                act.mProgressPct.setText(pct + "%");
+            }
+            if (message != null && act.mLoaderMsg != null) {
+                act.mLoaderMsg.setText(message);
+                act.mLoaderMsg.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+        });
+    }
+
+    public static void dismissActiveLoading() {
+        MAIN_HANDLER.post(() -> {
+            OverlayDialogActivity act = sActiveLoader.get();
+            sActiveLoader = new WeakReference<>(null);
+            if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                act.finishWithAnimation(0, null);
+            }
+        });
+    }
 
     // Supported node types for api.menu / api.menuEx
     public static final String TYPE_ITEM = "item";
@@ -180,6 +253,17 @@ public class OverlayDialogActivity extends Activity {
     private FrameLayout mRoot;
     private LinearLayout mCard;
 
+    // Loading / Progress / Countdown state
+    private OverlayDialogViews.SpinnerArcView mSpinnerView;
+    private TextView mLoaderTitle;
+    private TextView mLoaderMsg;
+    private ProgressBar mProgressBar;
+    private TextView mProgressPct;
+    private int mProgressMax = 100;
+    private boolean mCancelable = true;
+    private int mCountdownLeft = 0;
+    private Runnable mCountdownTick = null;
+
     // Unlimited-depth tree navigation state
     private final List<LevelFrame> mTreeStack = new ArrayList<>();
     private FrameLayout mTreeBackWrap;
@@ -226,7 +310,9 @@ public class OverlayDialogActivity extends Activity {
 
         mRoot = new FrameLayout(this);
         mRoot.setBackgroundColor(0x00000000);
-        mRoot.setOnClickListener(v -> finishWithAnimation(-1));
+        mRoot.setOnClickListener(v -> {
+            if (mCancelable) finishWithAnimation(-1);
+        });
 
         mCard = new LinearLayout(this);
         mCard.setOrientation(LinearLayout.VERTICAL);
@@ -239,6 +325,25 @@ public class OverlayDialogActivity extends Activity {
 
         if (MODE_TREE_MENU.equals(mode)) {
             buildTreeMenuContent(title == null || title.isEmpty() ? "请选择" : title);
+        } else if (MODE_LOADING.equals(mode)) {
+            mCancelable = false;
+            sActiveLoader = new WeakReference<>(this);
+            buildLoadingContent(title, message);
+        } else if (MODE_PROGRESS.equals(mode)) {
+            mCancelable = false;
+            sActiveLoader = new WeakReference<>(this);
+            mProgressMax = Math.max(1, getIntent().getIntExtra(EXTRA_MAX, 100));
+            buildProgressContent(title, message, mProgressMax);
+        } else if (MODE_RESULT.equals(mode)) {
+            buildResultContent(title, message, getIntent().getStringExtra(EXTRA_STATUS));
+        } else if (MODE_TEXT.equals(mode)) {
+            buildTextViewContent(title, message);
+        } else if (MODE_IMAGE.equals(mode)) {
+            buildImagePreviewContent(title, message, getIntent().getStringExtra(EXTRA_IMAGE_PATH));
+        } else if (MODE_COUNTDOWN.equals(mode)) {
+            buildCountdownContent(title, message, Math.max(1, getIntent().getIntExtra(EXTRA_SECONDS, 3)));
+        } else if (MODE_FORM.equals(mode)) {
+            buildFormContent(title == null || title.isEmpty() ? "填写信息" : title);
         } else {
             buildSimpleDialogContent(mode, title, message, items);
         }
@@ -350,6 +455,441 @@ public class OverlayDialogActivity extends Activity {
             okBtn.setOnClickListener(v -> finishWithAnimation(0));
             mCard.addView(okBtn);
         }
+    }
+
+    // =========================================================================
+    // Loading, Progress, Result, Text Viewer, Image Preview, Countdown, Form
+    // =========================================================================
+
+    private void buildLoadingContent(String title, String message) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setGravity(Gravity.CENTER_HORIZONTAL);
+        body.setPadding(UiKit.dp(this, 24), UiKit.dp(this, 28), UiKit.dp(this, 24), UiKit.dp(this, 24));
+
+        mSpinnerView = new OverlayDialogViews.SpinnerArcView(this, mLight);
+        body.addView(mSpinnerView, new LinearLayout.LayoutParams(UiKit.dp(this, 42), UiKit.dp(this, 42)));
+        mSpinnerView.start();
+
+        mLoaderTitle = new TextView(this);
+        mLoaderTitle.setText(TextUtils.isEmpty(title) ? "正在处理" : title);
+        mLoaderTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        mLoaderTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        mLoaderTitle.setTextColor(ThemeManager.textPrimary(mLight));
+        mLoaderTitle.setGravity(Gravity.CENTER);
+        mLoaderTitle.setPadding(0, UiKit.dp(this, 16), 0, UiKit.dp(this, 4));
+        body.addView(mLoaderTitle);
+
+        mLoaderMsg = new TextView(this);
+        mLoaderMsg.setText(message == null ? "" : message);
+        mLoaderMsg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        mLoaderMsg.setTextColor(ThemeManager.textMuted(mLight));
+        mLoaderMsg.setGravity(Gravity.CENTER);
+        mLoaderMsg.setVisibility(TextUtils.isEmpty(message) ? View.GONE : View.VISIBLE);
+        body.addView(mLoaderMsg);
+
+        mCard.addView(body);
+    }
+
+    private void buildProgressContent(String title, String message, int max) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(this, 22), UiKit.dp(this, 22), UiKit.dp(this, 22), UiKit.dp(this, 20));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        mLoaderTitle = new TextView(this);
+        mLoaderTitle.setText(TextUtils.isEmpty(title) ? "执行进度" : title);
+        mLoaderTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        mLoaderTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        mLoaderTitle.setTextColor(ThemeManager.textPrimary(mLight));
+        topRow.addView(mLoaderTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        mProgressPct = new TextView(this);
+        mProgressPct.setText("0%");
+        mProgressPct.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        mProgressPct.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        mProgressPct.setTextColor(ThemeManager.accent(mLight));
+        topRow.addView(mProgressPct);
+        body.addView(topRow);
+
+        mProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        mProgressBar.setMax(max);
+        mProgressBar.setProgress(0);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            mProgressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ThemeManager.WECHAT_GREEN));
+            mProgressBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    mLight ? 0x1A000000 : 0x24FFFFFF));
+        }
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 8));
+        barLp.setMargins(0, UiKit.dp(this, 14), 0, UiKit.dp(this, 10));
+        body.addView(mProgressBar, barLp);
+
+        mLoaderMsg = new TextView(this);
+        mLoaderMsg.setText(message == null ? "" : message);
+        mLoaderMsg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        mLoaderMsg.setTextColor(ThemeManager.textMuted(mLight));
+        mLoaderMsg.setVisibility(TextUtils.isEmpty(message) ? View.GONE : View.VISIBLE);
+        body.addView(mLoaderMsg);
+
+        mCard.addView(body);
+    }
+
+    private void buildResultContent(String title, String message, String status) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setGravity(Gravity.CENTER_HORIZONTAL);
+        body.setPadding(UiKit.dp(this, 22), UiKit.dp(this, 24), UiKit.dp(this, 22), UiKit.dp(this, 18));
+
+        OverlayDialogViews.StatusGlyphView glyph = new OverlayDialogViews.StatusGlyphView(this, status);
+        body.addView(glyph, new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)));
+
+        TextView t = new TextView(this);
+        t.setText(TextUtils.isEmpty(title) ? "完成" : title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(ThemeManager.textPrimary(mLight));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, UiKit.dp(this, 14), 0, TextUtils.isEmpty(message) ? 0 : UiKit.dp(this, 6));
+        body.addView(t);
+
+        if (!TextUtils.isEmpty(message)) {
+            TextView m = new TextView(this);
+            m.setText(message);
+            m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            m.setTextColor(ThemeManager.textSecondary(mLight));
+            m.setGravity(Gravity.CENTER);
+            m.setLineSpacing(UiKit.dp(this, 2), 1f);
+            body.addView(m);
+        }
+
+        mCard.addView(body);
+        mCard.addView(fullDivider());
+        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        okBtn.setOnClickListener(v -> finishWithAnimation(1));
+        mCard.addView(okBtn);
+    }
+
+    private void buildTextViewContent(String title, final String text) {
+        TextView t = new TextView(this);
+        t.setText(TextUtils.isEmpty(title) ? "内容" : title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(ThemeManager.textPrimary(mLight));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 16), UiKit.dp(this, 20), UiKit.dp(this, 12));
+        mCard.addView(t);
+        mCard.addView(fullDivider());
+
+        ScrollView scroll = new ScrollView(this);
+        TextView body = new TextView(this);
+        body.setText(text == null ? "" : text);
+        body.setTextIsSelectable(true);
+        body.setTypeface(Typeface.MONOSPACE);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        body.setTextColor(ThemeManager.textPrimary(mLight));
+        body.setLineSpacing(UiKit.dp(this, 3), 1f);
+        body.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 14), UiKit.dp(this, 18), UiKit.dp(this, 14));
+        scroll.addView(body);
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.48f);
+        mCard.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (text != null && text.length() > 260) ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mCard.addView(fullDivider());
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView copyBtn = makeModalAction("复制", ThemeManager.textSecondary(mLight), false);
+        copyBtn.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("ShortcutX", text == null ? "" : text));
+                Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {
+            }
+        });
+        btnRow.addView(copyBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(verticalDivider());
+        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        okBtn.setOnClickListener(v -> finishWithAnimation(1));
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mCard.addView(btnRow);
+    }
+
+    private void buildImagePreviewContent(String title, String message, String imagePath) {
+        if (!TextUtils.isEmpty(title)) {
+            TextView t = new TextView(this);
+            t.setText(title);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextColor(ThemeManager.textPrimary(mLight));
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 16), UiKit.dp(this, 20), UiKit.dp(this, 10));
+            mCard.addView(t);
+        }
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(UiKit.dp(this, 16), TextUtils.isEmpty(title) ? UiKit.dp(this, 16) : 0,
+                UiKit.dp(this, 16), UiKit.dp(this, 14));
+
+        Bitmap bmp = null;
+        if (!TextUtils.isEmpty(imagePath)) {
+            try {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(imagePath, opts);
+                int sample = 1;
+                int maxDim = Math.max(opts.outWidth, opts.outHeight);
+                while (maxDim / sample > 1280) sample *= 2;
+                opts.inJustDecodeBounds = false;
+                opts.inSampleSize = sample;
+                bmp = BitmapFactory.decodeFile(imagePath, opts);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (bmp != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setAdjustViewBounds(true);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setMaxHeight((int) (getResources().getDisplayMetrics().heightPixels * 0.50f));
+            UiKit.applyRoundedOutline(iv, UiKit.dp(this, 12));
+            wrap.addView(iv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            TextView err = new TextView(this);
+            err.setText("无法加载图片");
+            err.setTextColor(ThemeManager.textMuted(mLight));
+            err.setGravity(Gravity.CENTER);
+            err.setPadding(0, UiKit.dp(this, 28), 0, UiKit.dp(this, 28));
+            wrap.addView(err);
+        }
+
+        if (!TextUtils.isEmpty(message)) {
+            TextView m = new TextView(this);
+            m.setText(message);
+            m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            m.setTextColor(ThemeManager.textSecondary(mLight));
+            m.setGravity(Gravity.CENTER);
+            m.setPadding(0, UiKit.dp(this, 10), 0, 0);
+            wrap.addView(m);
+        }
+
+        mCard.addView(wrap);
+        mCard.addView(fullDivider());
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+        cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
+        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(verticalDivider());
+        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        okBtn.setOnClickListener(v -> finishWithAnimation(1));
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mCard.addView(btnRow);
+    }
+
+    private void buildCountdownContent(String title, String message, int seconds) {
+        mCountdownLeft = seconds;
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setGravity(Gravity.CENTER_HORIZONTAL);
+        body.setPadding(UiKit.dp(this, 22), UiKit.dp(this, 20), UiKit.dp(this, 22), UiKit.dp(this, 18));
+
+        TextView t = new TextView(this);
+        t.setText(TextUtils.isEmpty(title) ? "即将执行" : title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(ThemeManager.textPrimary(mLight));
+        t.setGravity(Gravity.CENTER);
+        body.addView(t);
+
+        if (!TextUtils.isEmpty(message)) {
+            TextView m = new TextView(this);
+            m.setText(message);
+            m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            m.setTextColor(ThemeManager.textSecondary(mLight));
+            m.setGravity(Gravity.CENTER);
+            m.setPadding(0, UiKit.dp(this, 8), 0, 0);
+            body.addView(m);
+        }
+
+        final TextView timerTv = new TextView(this);
+        timerTv.setText(mCountdownLeft + "s");
+        timerTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        timerTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        timerTv.setTextColor(ThemeManager.accent(mLight));
+        timerTv.setPadding(0, UiKit.dp(this, 12), 0, 0);
+        body.addView(timerTv);
+        mCard.addView(body);
+
+        mCard.addView(fullDivider());
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cancelBtn = makeModalAction("取消", ThemeManager.DANGER, false);
+        cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
+        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(verticalDivider());
+        TextView goBtn = makeModalAction("立即执行", ThemeManager.accent(mLight), true);
+        goBtn.setOnClickListener(v -> finishWithAnimation(1));
+        btnRow.addView(goBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mCard.addView(btnRow);
+
+        mCountdownTick = new Runnable() {
+            @Override
+            public void run() {
+                if (mClosing || isFinishing()) return;
+                mCountdownLeft--;
+                if (mCountdownLeft <= 0) {
+                    finishWithAnimation(1);
+                } else {
+                    timerTv.setText(mCountdownLeft + "s");
+                    MAIN_HANDLER.postDelayed(this, 1000);
+                }
+            }
+        };
+        MAIN_HANDLER.postDelayed(mCountdownTick, 1000);
+    }
+
+    private void buildFormContent(String title) {
+        PendingResult pr = peekPending(mReqId);
+        List<MenuNode> fields = (pr != null && pr.menuRoots != null) ? pr.menuRoots : new ArrayList<>();
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(ThemeManager.textPrimary(mLight));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 16), UiKit.dp(this, 20), UiKit.dp(this, 12));
+        mCard.addView(t);
+        mCard.addView(fullDivider());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout formBody = new LinearLayout(this);
+        formBody.setOrientation(LinearLayout.VERTICAL);
+        formBody.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
+
+        final List<String> keys = new ArrayList<>();
+        final List<Runnable[]> readers = new ArrayList<>();
+        final String[] values = new String[fields.size()];
+
+        for (int i = 0; i < fields.size(); i++) {
+            final int idx = i;
+            final MenuNode f = fields.get(i);
+            final String key = !TextUtils.isEmpty(f.key) ? f.key : (TextUtils.isEmpty(f.title) ? "field_" + i : f.title);
+            keys.add(key);
+            values[i] = f.defaultValue == null ? "" : f.defaultValue;
+
+            if (TYPE_SWITCH.equals(f.type)) {
+                final boolean[] state = {parseBool(f.defaultValue, false)};
+                values[i] = String.valueOf(state[0]);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
+                TextView lbl = new TextView(this);
+                lbl.setText(f.title);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                lbl.setTextColor(ThemeManager.textPrimary(mLight));
+                row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                final FrameLayout[] swRef = {UiKit.makeToggleSwitch(this, mLight, state[0])};
+                row.addView(swRef[0]);
+                row.setOnClickListener(v -> {
+                    state[0] = !state[0];
+                    values[idx] = String.valueOf(state[0]);
+                    int trackIdx = row.indexOfChild(swRef[0]);
+                    if (trackIdx >= 0) {
+                        row.removeViewAt(trackIdx);
+                        swRef[0] = UiKit.makeToggleSwitch(this, mLight, state[0]);
+                        row.addView(swRef[0], trackIdx);
+                    }
+                });
+                formBody.addView(row);
+                readers.add(null);
+            } else {
+                TextView lbl = new TextView(this);
+                lbl.setText(f.title);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                lbl.setTextColor(ThemeManager.textMuted(mLight));
+                lbl.setPadding(UiKit.dp(this, 2), UiKit.dp(this, i == 0 ? 0 : 8), 0, UiKit.dp(this, 4));
+                formBody.addView(lbl);
+
+                if (TYPE_SLIDER.equals(f.type)) {
+                    final double min = f.hasMin ? f.min : 0;
+                    final double max = f.hasMax ? f.max : 100;
+                    final double step = f.step > 0 ? f.step : 1;
+                    final int steps = Math.max(1, (int) Math.round((max - min) / step));
+                    final String unit = f.unit == null ? "" : f.unit;
+                    double init = min;
+                    try { if (!TextUtils.isEmpty(f.defaultValue)) init = Double.parseDouble(f.defaultValue); } catch (Throwable ignored) {}
+                    init = Math.max(min, Math.min(max, init));
+                    int prog = (int) Math.round((init - min) / step);
+                    values[i] = formatNum(min + prog * step);
+
+                    final TextView valTv = new TextView(this);
+                    valTv.setText(values[i] + unit);
+                    valTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    valTv.setTextColor(ThemeManager.accent(mLight));
+                    lbl.setText(f.title + " · " + values[i] + unit);
+
+                    SeekBar bar = new SeekBar(this);
+                    bar.setMax(steps);
+                    bar.setProgress(prog);
+                    bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                        @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                            values[idx] = formatNum(min + p * step);
+                            lbl.setText(f.title + " · " + values[idx] + unit);
+                        }
+                        @Override public void onStartTrackingTouch(SeekBar s) {}
+                        @Override public void onStopTrackingTouch(SeekBar s) {}
+                    });
+                    formBody.addView(bar);
+                    readers.add(null);
+                } else {
+                    boolean isPwd = TYPE_PASSWORD.equals(f.type);
+                    boolean isNum = TYPE_NUMBER.equals(f.type) || TYPE_DECIMAL.equals(f.type);
+                    boolean dec = TYPE_DECIMAL.equals(f.type);
+                    final EditText et = makeStyledInput(f.hint, f.defaultValue, isPwd, isNum, dec);
+                    if (!isPwd && !isNum && f.multiline && TYPE_INPUT.equals(f.type)) {
+                        et.setSingleLine(true);
+                    }
+                    formBody.addView(et, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    readers.add(new Runnable[]{() -> values[idx] = et.getText().toString()});
+                }
+            }
+        }
+
+        scroll.addView(formBody);
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.54f);
+        mCard.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, fields.size() > 4 ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mCard.addView(fullDivider());
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+        cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
+        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(verticalDivider());
+        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        okBtn.setOnClickListener(v -> {
+            JSONObject out = new JSONObject();
+            for (int i = 0; i < keys.size(); i++) {
+                if (readers.get(i) != null) readers.get(i)[0].run();
+                try { out.put(keys.get(i), values[i]); } catch (Throwable ignored) {}
+            }
+            finishWithAnimation(1, out.toString());
+        });
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mCard.addView(btnRow);
     }
 
     // =========================================================================
@@ -1323,6 +1863,7 @@ public class OverlayDialogActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (!mCancelable) return;
         if (mEditingNode != null || mTreeStack.size() > 1) {
             popTreeLevel();
             return;
@@ -1332,6 +1873,12 @@ public class OverlayDialogActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (mSpinnerView != null) mSpinnerView.stop();
+        if (mCountdownTick != null) {
+            MAIN_HANDLER.removeCallbacks(mCountdownTick);
+            mCountdownTick = null;
+        }
+        if (sActiveLoader.get() == this) sActiveLoader = new WeakReference<>(null);
         deliverIfNeeded();
         super.onDestroy();
     }

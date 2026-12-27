@@ -524,6 +524,167 @@ public class ScriptApi {
         return String.valueOf(v);
     }
 
+    // ---- Additional UI Popups: Loading, Progress, Result, Text, Image, Countdown, Form ----
+
+    /** Shows a non-blocking centered loading spinner popup. Call updateLoading()/hideLoading() to control it. */
+    public void showLoading(String title, String message) {
+        String safeTitle = (title == null ? "正在处理" : title).replace("'", "'\\''");
+        String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
+        shell("am start -n com.shortcutx/.OverlayDialogActivity -f 0x18080000"
+                + " --es mode " + OverlayDialogActivity.MODE_LOADING
+                + " --es title '" + safeTitle + "'"
+                + " --es message '" + safeMsg + "'");
+    }
+
+    public void showLoading(String message) {
+        showLoading("正在处理", message);
+    }
+
+    /** Updates the currently open loading dialog's message (and optional title). */
+    public void updateLoading(String message, String title) {
+        OverlayDialogActivity.updateActiveLoading(message, title);
+    }
+
+    public void updateLoading(String message) {
+        OverlayDialogActivity.updateActiveLoading(message, null);
+    }
+
+    /** Dismisses the active loading or progress dialog. */
+    public void hideLoading() {
+        OverlayDialogActivity.dismissActiveLoading();
+    }
+
+    /** Shows a non-blocking horizontal progress bar popup (0..max). */
+    public void showProgress(String title, int max, String message) {
+        String safeTitle = (title == null ? "执行进度" : title).replace("'", "'\\''");
+        String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
+        shell("am start -n com.shortcutx/.OverlayDialogActivity -f 0x18080000"
+                + " --es mode " + OverlayDialogActivity.MODE_PROGRESS
+                + " --es title '" + safeTitle + "'"
+                + " --ei max " + Math.max(1, max)
+                + " --es message '" + safeMsg + "'");
+    }
+
+    public void showProgress(String title, int max) {
+        showProgress(title, max, "");
+    }
+
+    /** Updates the currently open progress dialog. */
+    public void updateProgress(int current, String message, int maxOverride) {
+        OverlayDialogActivity.updateActiveProgress(current, message, maxOverride);
+    }
+
+    public void updateProgress(int current, String message) {
+        OverlayDialogActivity.updateActiveProgress(current, message, -1);
+    }
+
+    public void hideProgress() {
+        OverlayDialogActivity.dismissActiveLoading();
+    }
+
+    /** Shows a centered status modal with minimal geometric icon: success / error / warn / info. */
+    public void showResult(String title, String message, String status) {
+        String reqId = "rs_" + System.nanoTime();
+        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.register(reqId);
+        String safeTitle = (title == null ? "完成" : title).replace("'", "'\\''");
+        String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
+        String safeSt = (status == null ? "success" : status).replace("'", "'\\''");
+        String out = shell("am start -n com.shortcutx/.OverlayDialogActivity -f 0x18080000"
+                + " --es mode " + OverlayDialogActivity.MODE_RESULT
+                + " --es req_id '" + reqId + "'"
+                + " --es title '" + safeTitle + "'"
+                + " --es message '" + safeMsg + "'"
+                + " --es status '" + safeSt + "'");
+        if (out.contains("Error")) {
+            OverlayDialogActivity.finishResult(reqId, -1);
+            return;
+        }
+        try { pending.latch.await(60, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    }
+
+    /** Shows a scrollable monospace text modal with one-tap copy button. */
+    public void showText(String title, String text) {
+        String reqId = "tx_" + System.nanoTime();
+        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.register(reqId);
+        String safeTitle = (title == null ? "内容" : title).replace("'", "'\\''");
+        String safeText = (text == null ? "" : text).replace("'", "'\\''");
+        String out = shell("am start -n com.shortcutx/.OverlayDialogActivity -f 0x18080000"
+                + " --es mode " + OverlayDialogActivity.MODE_TEXT
+                + " --es req_id '" + reqId + "'"
+                + " --es title '" + safeTitle + "'"
+                + " --es message '" + safeText + "'");
+        if (out.contains("Error")) {
+            OverlayDialogActivity.finishResult(reqId, -1);
+            return;
+        }
+        try { pending.latch.await(120, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    }
+
+    /** Previews a local image file (e.g. screenshot) and returns true if user taps 确定. */
+    public boolean showImage(String imagePath, String title, String message) {
+        String reqId = "im_" + System.nanoTime();
+        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.register(reqId);
+        String safeTitle = (title == null ? "" : title).replace("'", "'\\''");
+        String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
+        String safePath = (imagePath == null ? "" : imagePath).replace("'", "'\\''");
+        String out = shell("am start -n com.shortcutx/.OverlayDialogActivity -f 0x18080000"
+                + " --es mode " + OverlayDialogActivity.MODE_IMAGE
+                + " --es req_id '" + reqId + "'"
+                + " --es title '" + safeTitle + "'"
+                + " --es message '" + safeMsg + "'"
+                + " --es image_path '" + safePath + "'");
+        if (out.contains("Error")) {
+            OverlayDialogActivity.finishResult(reqId, 0);
+            return false;
+        }
+        try { pending.latch.await(120, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        return pending.choice.get() == 1;
+    }
+
+    /** Auto-closing countdown popup. Returns true if countdown finishes or user taps 立即执行, false if cancelled. */
+    public boolean countdown(String title, String message, int seconds) {
+        String reqId = "cd_" + System.nanoTime();
+        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.register(reqId);
+        String safeTitle = (title == null ? "即将执行" : title).replace("'", "'\\''");
+        String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
+        int secs = Math.max(1, seconds);
+        String out = shell("am start -n com.shortcutx/.OverlayDialogActivity -f 0x18080000"
+                + " --es mode " + OverlayDialogActivity.MODE_COUNTDOWN
+                + " --es req_id '" + reqId + "'"
+                + " --es title '" + safeTitle + "'"
+                + " --es message '" + safeMsg + "'"
+                + " --ei seconds " + secs);
+        if (out.contains("Error")) {
+            OverlayDialogActivity.finishResult(reqId, 0);
+            return false;
+        }
+        try { pending.latch.await(secs + 15, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        return pending.choice.get() == 1;
+    }
+
+    /**
+     * Multi-field single-page form popup.
+     * Each field: { key, title, type: 'input'|'password'|'number'|'decimal'|'switch'|'slider', defaultValue?, hint?, min?, max?, step?, unit? }
+     * Returns JSON object string `{ key: value, ... }`, or "" if cancelled.
+     */
+    public String form(String title, Object rawFields) {
+        java.util.List<OverlayDialogActivity.MenuNode> fields = parseMenuNodes(rawFields, 1);
+        if (fields.isEmpty()) return "";
+        String reqId = "fm_" + System.nanoTime();
+        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.registerMenu(reqId, fields);
+        String safeTitle = (title == null ? "填写信息" : title).replace("'", "'\\''");
+        String out = shell("am start -n com.shortcutx/.OverlayDialogActivity -f 0x18080000"
+                + " --es mode " + OverlayDialogActivity.MODE_FORM
+                + " --es req_id '" + reqId + "'"
+                + " --es title '" + safeTitle + "'");
+        if (out.contains("Error")) {
+            OverlayDialogActivity.finishResult(reqId, -1, null);
+            return "";
+        }
+        try { pending.latch.await(180, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        return pending.choice.get() == 1 && pending.text != null ? pending.text : "";
+    }
+
     private String firstNonEmpty(String a, String b, String c) {
         if (a != null && !a.isEmpty()) return a;
         if (b != null && !b.isEmpty()) return b;
