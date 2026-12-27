@@ -310,6 +310,10 @@ public class ScriptApi {
             n.rightText = rt.isEmpty() ? null : rt;
             n.value = o.optString("value", "");
             n.key = o.optString("key", "");
+            n.onConfirm = o.optString("onConfirm", "");
+            n.onCancel = o.optString("onCancel", "");
+            n.confirmText = o.optString("confirmText", "");
+            n.cancelText = o.optString("cancelText", "");
             n.type = normalizeNodeType(o.optString("type", ""), o.optBoolean("input", false));
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
@@ -352,6 +356,10 @@ public class ScriptApi {
             n.rightText = rt.isEmpty() ? null : rt;
             n.value = jsPropString(s, "value");
             n.key = jsPropString(s, "key");
+            n.onConfirm = jsPropString(s, "onConfirm");
+            n.onCancel = jsPropString(s, "onCancel");
+            n.confirmText = jsPropString(s, "confirmText");
+            n.cancelText = jsPropString(s, "cancelText");
             n.type = normalizeNodeType(jsPropString(s, "type"), jsPropBool(s, "input", false));
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(

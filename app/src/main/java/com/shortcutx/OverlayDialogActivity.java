@@ -53,6 +53,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -180,6 +181,10 @@ public class OverlayDialogActivity extends Activity {
         public String hint;
         public String format;
         public String unit;
+        public String onConfirm;
+        public String onCancel;
+        public String confirmText;
+        public String cancelText;
         public boolean multiline = true;
         public double min = 0;
         public double max = 100;
@@ -274,6 +279,7 @@ public class OverlayDialogActivity extends Activity {
     private LinearLayout mTreeFooter;
     private MenuNode mEditingNode = null;
     private EditText mActiveTreeInput = null;
+    private final Map<String, String> mCollectedValues = new LinkedHashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -963,28 +969,55 @@ public class OverlayDialogActivity extends Activity {
         renderTreeLevel(0);
     }
 
-    private void renderTreeFooter(boolean confirmMode, final Runnable onConfirm) {
+    private void renderTreeFooter(boolean confirmMode, MenuNode node, final Runnable onConfirm) {
         mTreeFooter.removeAllViews();
+        final String cancelAction = resolveCancelAction(node);
+        final String cancelLabel = (node != null && !TextUtils.isEmpty(node.cancelText))
+                ? node.cancelText
+                : ("back".equals(cancelAction) ? "返回" : "取消");
+
         if (confirmMode) {
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+            final String okLabel = (node != null && !TextUtils.isEmpty(node.confirmText))
+                    ? node.confirmText : "确定";
+            TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
             cancelBtn.setOnClickListener(v -> {
                 hideKeyboard(mActiveTreeInput);
-                finishWithAnimation(-1, null);
+                if ("back".equals(cancelAction)) {
+                    popTreeLevel();
+                } else {
+                    finishWithAnimation(-1, null);
+                }
             });
             mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             mTreeFooter.addView(verticalDivider());
-            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+            TextView okBtn = makeModalAction(okLabel, ThemeManager.accent(mLight), true);
             okBtn.setOnClickListener(v -> {
                 hideKeyboard(mActiveTreeInput);
                 if (onConfirm != null) onConfirm.run();
             });
             mTreeFooter.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         } else {
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
-            cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
+            TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
+            cancelBtn.setOnClickListener(v -> {
+                if ("back".equals(cancelAction)) {
+                    popTreeLevel();
+                } else {
+                    finishWithAnimation(-1, null);
+                }
+            });
             mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+    }
+
+    private String resolveCancelAction(MenuNode node) {
+        if (node != null && !TextUtils.isEmpty(node.onCancel)) {
+            String a = node.onCancel.trim().toLowerCase(Locale.ROOT);
+            if ("back".equals(a) || "close".equals(a)) return a;
+        }
+        // Inside an interactive step or sub-level, default to going back one level
+        if (mEditingNode != null || mTreeStack.size() > 1) return "back";
+        return "close";
     }
 
     private void renderTreeLevel(int animDir) {
@@ -1028,7 +1061,17 @@ public class OverlayDialogActivity extends Activity {
                             null, 0, false
                     );
                     row.addView(UiKit.makeToggleSwitch(this, mLight, checked));
-                    row.setOnClickListener(v -> finishWithTreePick(node, String.valueOf(!checked), null));
+                    row.setOnClickListener(v -> {
+                        String nextVal = String.valueOf(!checked);
+                        node.defaultValue = nextVal;
+                        if (!TextUtils.isEmpty(node.key)) mCollectedValues.put(node.key, nextVal);
+                        String act = node.onConfirm == null ? "" : node.onConfirm.trim().toLowerCase(Locale.ROOT);
+                        if ("stay".equals(act) || "back".equals(act)) {
+                            renderTreeLevel(0);
+                        } else {
+                            finishWithTreePick(node, nextVal, null);
+                        }
+                    });
                     mTreeListContainer.addView(row);
                     continue;
                 }
@@ -1059,7 +1102,7 @@ public class OverlayDialogActivity extends Activity {
             }
         }
 
-        renderTreeFooter(false, null);
+        renderTreeFooter(false, null, null);
         capScrollHeight(items != null && items.size() > 7);
         mTreeScroll.scrollTo(0, 0);
         animateTreeContainer(animDir);
@@ -1187,7 +1230,7 @@ public class OverlayDialogActivity extends Activity {
 
         mTreeListContainer.addView(wrap);
         capScrollHeight(false);
-        renderTreeFooter(true, () -> {
+        renderTreeFooter(true, node, () -> {
             String text = input.getText().toString();
             if (isNumber && !text.trim().isEmpty()) {
                 try {
@@ -1226,7 +1269,7 @@ public class OverlayDialogActivity extends Activity {
 
         mTreeListContainer.addView(wrap);
         capScrollHeight(false);
-        renderTreeFooter(true, () -> {
+        renderTreeFooter(true, node, () -> {
             Calendar out = Calendar.getInstance();
             out.set(dp.getYear(), dp.getMonth(), dp.getDayOfMonth(), 0, 0, 0);
             String fmt = TextUtils.isEmpty(node.format) ? "yyyy-MM-dd" : node.format;
@@ -1247,7 +1290,7 @@ public class OverlayDialogActivity extends Activity {
 
         mTreeListContainer.addView(wrap);
         capScrollHeight(false);
-        renderTreeFooter(true, () -> {
+        renderTreeFooter(true, node, () -> {
             Calendar out = Calendar.getInstance();
             out.set(Calendar.HOUR_OF_DAY, getTimePickerHour(tp));
             out.set(Calendar.MINUTE, getTimePickerMinute(tp));
@@ -1283,7 +1326,7 @@ public class OverlayDialogActivity extends Activity {
 
         mTreeListContainer.addView(wrap);
         capScrollHeight(true);
-        renderTreeFooter(true, () -> {
+        renderTreeFooter(true, node, () -> {
             Calendar out = Calendar.getInstance();
             out.set(dp.getYear(), dp.getMonth(), dp.getDayOfMonth(),
                     getTimePickerHour(tp), getTimePickerMinute(tp), 0);
@@ -1370,7 +1413,7 @@ public class OverlayDialogActivity extends Activity {
 
         mTreeListContainer.addView(wrap);
         capScrollHeight(false);
-        renderTreeFooter(true, () -> finishWithTreePick(node, formatNum(min + currentIdx[0] * step), null));
+        renderTreeFooter(true, node, () -> finishWithTreePick(node, formatNum(min + currentIdx[0] * step), null));
     }
 
     private void renderMultiStep(final MenuNode node) {
@@ -1419,7 +1462,7 @@ public class OverlayDialogActivity extends Activity {
         }
 
         capScrollHeight(opts.size() > 7);
-        renderTreeFooter(true, () -> {
+        renderTreeFooter(true, node, () -> {
             JSONArray arr = new JSONArray();
             for (String s : selected) arr.put(s);
             finishWithTreePick(node, arr.toString(), arr);
@@ -1476,7 +1519,7 @@ public class OverlayDialogActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         mTreeListContainer.addView(wrap);
         capScrollHeight(false);
-        renderTreeFooter(true, () -> {
+        renderTreeFooter(true, node, () -> {
             String hex = hexInput.getText().toString().trim();
             if (!hex.startsWith("#")) hex = "#" + hex;
             try {
@@ -1539,7 +1582,7 @@ public class OverlayDialogActivity extends Activity {
 
         mTreeListContainer.addView(wrap);
         capScrollHeight(false);
-        renderTreeFooter(true, () -> finishWithTreePick(node, String.valueOf(chosen[0]), null));
+        renderTreeFooter(true, node, () -> finishWithTreePick(node, String.valueOf(chosen[0]), null));
     }
 
     private void refreshRatingButtons(TextView[] buttons, int selected) {
@@ -1706,6 +1749,29 @@ public class OverlayDialogActivity extends Activity {
     private void finishWithTreePick(MenuNode node, String value, JSONArray selectedArr) {
         String title = node.title == null ? "" : node.title;
         String safeVal = value == null ? "" : value;
+
+        // Save edited/picked value so returning to parent reflects it immediately
+        if (node.isInteractiveLeaf()) {
+            node.defaultValue = safeVal;
+            if (!TextUtils.isEmpty(node.key)) {
+                mCollectedValues.put(node.key, safeVal);
+            }
+        }
+
+        // Script-defined confirm behavior: "back" returns to parent list, "stay" keeps current step open
+        String onConfirm = node.onConfirm == null ? "" : node.onConfirm.trim().toLowerCase(Locale.ROOT);
+        if ("back".equals(onConfirm) && (mEditingNode != null || mTreeStack.size() > 1)) {
+            if (mEditingNode != null) {
+                renderTreeLevel(-1);
+            } else {
+                popTreeLevel();
+            }
+            return;
+        }
+        if ("stay".equals(onConfirm)) {
+            return;
+        }
+
         try {
             JSONObject obj = new JSONObject();
             obj.put("value", safeVal);
@@ -1717,6 +1783,13 @@ public class OverlayDialogActivity extends Activity {
             String k = (node.key != null && !node.key.isEmpty()) ? node.key : null;
             if (k != null) obj.put("key", k);
             if (selectedArr != null) obj.put("selected", selectedArr);
+            if (!mCollectedValues.isEmpty()) {
+                JSONObject valsObj = new JSONObject();
+                for (Map.Entry<String, String> e : mCollectedValues.entrySet()) {
+                    valsObj.put(e.getKey(), e.getValue());
+                }
+                obj.put("values", valsObj);
+            }
 
             JSONArray path = new JSONArray();
             for (int i = 1; i < mTreeStack.size(); i++) {

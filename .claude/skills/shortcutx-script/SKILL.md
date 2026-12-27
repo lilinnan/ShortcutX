@@ -76,7 +76,11 @@ function main(ctx) {
   - `multi` / `checkbox`：多选列表（`options: [...]`, `defaultValue` 为逗号分隔或数组；`menuEx` 额外返回 `selected` 数组）
   - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
-  - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
+  - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
+  - **自定义确定/取消行为**（任意节点可选字段）：
+    - `onConfirm`: `"close"`（默认，关闭并返回） | `"back"`（暂存新值并更新上级列表右侧预览，返回上一级继续配置，最后由提交项统一通过 `values` 对象带回全部已改值） | `"stay"`（开关原地翻转不关闭）
+    - `onCancel`: `"back"`（子级/编辑页默认：返回上一级，按钮自动显示「返回」） | `"close"`（根级默认：关闭整个弹窗，按钮显示「取消」）
+    - `confirmText` / `cancelText`: 自定义底部按钮文字。
 - 更多 UI 弹窗 API（均居中毛玻璃样式、免悬浮窗权限）：
   - `api.showLoading(title, message?)` / `api.updateLoading(message, title?)` / `api.hideLoading()`：非阻塞加载动画弹窗
   - `api.showProgress(title, max?, message?)` / `api.updateProgress(current, message?, max?)` / `api.hideProgress()`：非阻塞水平进度条弹窗
