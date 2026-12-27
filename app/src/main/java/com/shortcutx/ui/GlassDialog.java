@@ -289,7 +289,8 @@ public final class GlassDialog {
 
         Window w = dialog.getWindow();
         if (w != null) {
-            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
         dialog.setContentView(wrapper);
         dialog.show();

@@ -450,6 +450,7 @@ public class OverlayDialogActivity extends Activity {
 
         mRoot = new FrameLayout(this);
         mRoot.setBackgroundColor(0x00000000);
+        UiKit.attachImePadding(mRoot);
         mRoot.setOnClickListener(v -> {
             if (mCancelable) finishWithAnimation(-1);
         });

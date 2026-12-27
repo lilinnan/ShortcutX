@@ -20,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -63,6 +64,27 @@ public final class UiKit {
             window.setNavigationBarContrastEnforced(false);
             window.setStatusBarContrastEnforced(false);
         }
+    }
+
+    /** Applies system bar + IME (keyboard) insets as padding so centered popups move above the keyboard. */
+    public static void attachImePadding(final View root) {
+        if (root == null) return;
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                int mask = WindowInsets.Type.systemBars() | WindowInsets.Type.ime();
+                android.graphics.Insets ins = insets.getInsets(mask);
+                top = ins.top;
+                bottom = ins.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(0, top, 0, bottom);
+            return insets;
+        });
+        root.requestApplyInsets();
     }
 
     public static void applyRoundedOutline(View view, final float radius) {
