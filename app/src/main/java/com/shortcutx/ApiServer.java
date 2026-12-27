@@ -277,9 +277,11 @@ public final class ApiServer {
             JSONObject o = ok();
             o.put("full", full);
             o.put("docs", full ? JsEditorLanguage.buildAllApiDocs() : JsEditorLanguage.buildAiApiDocs());
-            o.put("constraints", "Rhino 1.7.15 ES6 解释模式：必须定义 function main(ctx){}；不要使用 async/await、可选链 ?.、空值合并 ??、console.log、setTimeout；如需延时用 api.sleep(ms)。"
+            o.put("constraints", "Rhino 1.7.15 ES6 解释模式：必须定义 function main(ctx){}；可选定义 function settings(ctx){}（在脚本菜单「脚本设置」中调用，用于配置当前脚本自己的偏好）；已移除 init(ctx)。"
+                    + "不要使用 async/await、可选链 ?.、空值合并 ??、console.log、setTimeout；如需延时用 api.sleep(ms)。"
+                    + "每个脚本独立存储于 files/<scriptId>/{script.js, meta.json, prefs.xml, internal.xml, frida_<pkg>.js}：api.storeGet/Set/Remove/Clear/Keys 隔离在 prefs.xml，internal.xml 仅框架内部使用（脚本不可访问）。"
                     + "api.* 返回值已是原生 JS 类型（字符串即 string）；不要把字符串再 JSON.stringify（会二次转义）；解析模型返回的 JSON 前先 String(x).trim() 并去掉 ``` 代码块标记。"
-                    + "脚本也可被加入系统分享面板（「用 ShortcutX 脚本处理」）：此时 triggerAction 为 share，ctx 提供 sharedText / sharedMime / sharedFiles。");
+                    + "脚本也可被加入系统分享面板（「用 ShortcutX 脚本处理」）：此时 triggerAction 为 share，ctx 提供 sharedText / sharedMime / sharedFiles；开启 1 个直达该脚本，开启多个则弹出仅含已开启脚本的选择列表。");
             o.put("ctx", "ctx 字段：triggerAction（快捷键 action；系统分享面板触发时为 \"share\"）、functionId、isScreenLocked（布尔）、foregroundApp；分享触发时另有 sharedText（分享进来的文本，String）、sharedMime（如 text/plain、image/png）、sharedFiles（分享的图片/文件已复制到 App 缓存的本地绝对路径数组，JS Array<string>）。");
             o.put("fridaEndpoints", "每个脚本独立隔离的 Frida 扩展 REST API（存储于 files/{id}/frida_{pkg}.js，方法表按脚本隔离无前缀）："
                     + "GET /api/scripts/{id}/frida（列表与状态）；"

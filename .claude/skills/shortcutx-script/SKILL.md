@@ -60,11 +60,11 @@ function main(ctx) {
 
 硬性规则：
 - 顶部注释 `// @name 简短中文名` 和 `// @description 一句话说明`（App 列表和备份会用到）。
-- 必须定义入口函数 `function main(ctx) { ... }`；没有 `main` 会报错。
-- 可选初始化函数 `function init(ctx) { ... }`：仅在脚本首次运行或代码发生修改后（按代码 SHA-256 指纹判断）自动执行一次，适合写入默认 `api.storeSet(...)` 等一次性持久化配置；用户也可在 App 编辑器/脚本列表的 `···` 菜单中手动点「执行初始化」。
+- 必须定义入口函数 `function main(ctx) { ... }`；没有 `main` 会报错。已移除 `init(ctx)`。
 - 可选设置函数 `function settings(ctx) { ... }`：用户可在脚本列表或编辑器 `···` 菜单点击 **「脚本设置」** 运行，搭配 `api.menuEx` / `api.form` 管理当前脚本自己的配置。
-- **脚本独立持久化空间**：每个脚本的 `api.storeGet / storeSet / storeRemove / storeClear / storeKeys` 均自动隔离在专属空间 `shortcutx_kv_<scriptId>` 内，互不干扰；删除脚本时自动清空对应存储空间。
-- **直达分享入口（Direct Share）**：用户可在脚本列表或编辑器 `···` 菜单点「设为分享入口」，即可在系统分享面板直接将该脚本作为独立选项分享触发，跳过选择弹窗。
+- **脚本独立目录与持久化空间**：每个脚本独立存储于 `/data/data/com.shortcutx/files/<scriptId>/`（包含 `script.js`、`meta.json`、`prefs.xml`、`internal.xml`、`frida_<pkg>.js`）。`api.storeGet / storeSet / storeRemove / storeClear / storeKeys` 自动隔离在专属 `prefs.xml` 内，`internal.xml` 仅框架内部使用（脚本不可访问）；删除脚本时自动删除整个目录。
+- **Frida 扩展脚本按脚本隔离**：每个脚本可通过菜单「Frida 扩展脚本」或 HTTP REST API（`GET/PUT/DELETE /api/scripts/{id}/frida/{pkg}`、`POST /api/scripts/{id}/frida/{pkg}/call`）为多个目标 App 分别维护 `frida_<pkg>.js`。目标 App 内通过独立方法表 `__sx_tables[scriptId][method]` 完全隔离，无方法名前缀，同名函数互不覆盖。
+- **分享入口**：用户可在脚本列表或编辑器 `···` 菜单点「设为分享入口」。在系统分享面板点击「用 ShortcutX 脚本处理」时，仅开启 1 个脚本会直接运行，开启多个则弹出只包含已开启脚本的选择列表（支持 Direct Share 的原生面板也会同步显示）。
 - `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
 - 无限级弹窗菜单：`api.menu(title, items)` / `api.menuEx(title, items)` 支持**无限层级**列表跳转与多种交互控件（`type`）：
   - `item`（默认）：普通选项或带 `children`/`items` 的子菜单（无限嵌套）
