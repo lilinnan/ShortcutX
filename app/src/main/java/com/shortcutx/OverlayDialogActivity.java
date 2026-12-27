@@ -503,11 +503,17 @@ public class OverlayDialogActivity extends Activity {
     private void buildSimpleDialogContent(String mode, String title, String message, String[] items) {
         TextView titleView = new TextView(this);
         titleView.setText(title == null || title.isEmpty() ? "ShortcutX" : title);
-        titleView.setTextColor(ThemeManager.textPrimary(mLight));
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        if (MODE_CHOOSE.equals(mode)) {
+            titleView.setTextColor(ThemeManager.textMuted(mLight));
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 16), UiKit.dp(this, 20), UiKit.dp(this, 12));
+        } else {
+            titleView.setTextColor(ThemeManager.textPrimary(mLight));
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            titleView.setTypeface(Typeface.DEFAULT_BOLD);
+            titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 12));
+        }
         titleView.setGravity(Gravity.CENTER);
-        titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 12));
         mCard.addView(titleView);
 
         if (MODE_CHOOSE.equals(mode) && items != null) {
@@ -518,14 +524,14 @@ public class OverlayDialogActivity extends Activity {
             list.setOrientation(LinearLayout.VERTICAL);
 
             for (int i = 0; i < items.length; i++) {
-                if (i > 0) list.addView(fullDivider());
+                if (i > 0) list.addView(UiKit.makeInsetDivider(this, mLight));
                 final int idx = i;
                 TextView row = new TextView(this);
                 row.setText(items[i]);
                 row.setTextColor(ThemeManager.textPrimary(mLight));
-                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
                 row.setGravity(Gravity.CENTER);
-                row.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 14));
+                row.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 15), UiKit.dp(this, 20), UiKit.dp(this, 15));
                 UiKit.applyPressEffect(row, mLight);
                 row.setOnClickListener(v -> finishWithAnimation(idx));
                 list.addView(row);

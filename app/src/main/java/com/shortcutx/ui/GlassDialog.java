@@ -65,11 +65,10 @@ public final class GlassDialog {
         if (!TextUtils.isEmpty(title)) {
             TextView t = new TextView(ctx);
             t.setText(title);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             t.setTextColor(ThemeManager.textMuted(light));
             t.setGravity(Gravity.CENTER);
-            t.setBackgroundColor(light ? 0x06000000 : 0x0CFFFFFF);
-            t.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 12), UiKit.dp(ctx, 18), UiKit.dp(ctx, 12));
+            t.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 16), UiKit.dp(ctx, 20), UiKit.dp(ctx, 12));
             t.setMaxLines(2);
             t.setEllipsize(TextUtils.TruncateAt.END);
             card.addView(t);
@@ -79,18 +78,18 @@ public final class GlassDialog {
         LinearLayout list = new LinearLayout(ctx);
         list.setOrientation(LinearLayout.VERTICAL);
         for (int i = 0; i < items.length; i++) {
-            if (i > 0) list.addView(hairline(ctx, light));
+            if (i > 0) list.addView(insetHairline(ctx, light));
             final int idx = i;
             String label = items[i];
             boolean destructive = isDestructiveLabel(label);
 
             TextView row = new TextView(ctx);
             row.setText(label);
-            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
             row.setTextColor(destructive ? ThemeManager.DANGER : ThemeManager.textPrimary(light));
             row.setGravity(Gravity.CENTER);
             row.setLineSpacing(UiKit.dp(ctx, 2), 1f);
-            row.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 14), UiKit.dp(ctx, 18), UiKit.dp(ctx, 14));
+            row.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 15), UiKit.dp(ctx, 20), UiKit.dp(ctx, 15));
             UiKit.applyPressEffect(row, light);
             row.setOnClickListener(v -> {
                 dialog.dismiss();
@@ -456,6 +455,16 @@ public final class GlassDialog {
         View v = new View(ctx);
         v.setBackgroundColor(ThemeManager.divider(light));
         v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        return v;
+    }
+
+    private static View insetHairline(Context ctx, boolean light) {
+        View v = new View(ctx);
+        v.setBackgroundColor(ThemeManager.divider(light));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        int m = UiKit.dp(ctx, 18);
+        lp.setMargins(m, 0, m, 0);
+        v.setLayoutParams(lp);
         return v;
     }
 
