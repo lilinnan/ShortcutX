@@ -383,7 +383,7 @@ public class TriggerConfigActivity extends Activity {
                         rule.lockscreenScriptId = TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT;
                         TriggerRuleStore.save(this, mAction, rule);
                         syncLockscreenSystemDefault(rule);
-                        Toast.makeText(this, "已设为系统默认（Hook 生效需重启手机）", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "已设为系统默认", Toast.LENGTH_SHORT).show();
                     } else if (!lockIsScript && !scripts.isEmpty()) {
                         rule.lockscreenScriptId = scripts.get(0).id;
                         TriggerRuleStore.save(this, mAction, rule);
