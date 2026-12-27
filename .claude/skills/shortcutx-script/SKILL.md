@@ -77,6 +77,8 @@ function main(ctx) {
   - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
   - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
+  - **根页面与子菜单底部按钮栏（第 3 参数 `options`）**：
+    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, onCancel? }`；配置 `confirmText` 后，根列表底部会并排显示原生 `[ 取消 | confirmText ]`，点击右侧确认直接关闭并把 `confirmValue` 与全部 `values` 一起返回！子菜单节点本身也可写 `confirmText` / `cancelText`。
   - **自定义确定/取消行为**（任意节点可选字段）：
     - `onConfirm`: `"close"`（默认，关闭并返回） | `"back"`（暂存新值并更新上级列表右侧预览，返回上一级继续配置，最后由提交项统一通过 `values` 对象带回全部已改值） | `"stay"`（开关原地翻转不关闭）
     - `onCancel`: `"back"`（子级/编辑页默认：返回上一级，按钮自动显示「返回」） | `"close"`（根级默认：关闭整个弹窗，按钮显示「取消」）

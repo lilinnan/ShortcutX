@@ -202,10 +202,12 @@ public class OverlayDialogActivity extends Activity {
     private static final class LevelFrame {
         final String title;
         final List<MenuNode> items;
+        final MenuNode meta;
 
-        LevelFrame(String title, List<MenuNode> items) {
+        LevelFrame(String title, List<MenuNode> items, MenuNode meta) {
             this.title = title;
             this.items = items;
+            this.meta = meta;
         }
     }
 
@@ -216,6 +218,7 @@ public class OverlayDialogActivity extends Activity {
         public final AtomicInteger choice = new AtomicInteger(-1);
         public volatile String text = null;
         public volatile List<MenuNode> menuRoots = null;
+        public volatile MenuNode rootOptions = null;
     }
 
     public static PendingResult register(String reqId) {
@@ -225,8 +228,13 @@ public class OverlayDialogActivity extends Activity {
     }
 
     public static PendingResult registerMenu(String reqId, List<MenuNode> roots) {
+        return registerMenu(reqId, roots, null);
+    }
+
+    public static PendingResult registerMenu(String reqId, List<MenuNode> roots, MenuNode rootOptions) {
         PendingResult pr = new PendingResult();
         pr.menuRoots = roots;
+        pr.rootOptions = rootOptions;
         PENDING.put(reqId, pr);
         return pr;
     }
@@ -905,8 +913,9 @@ public class OverlayDialogActivity extends Activity {
     private void buildTreeMenuContent(String rootTitle) {
         PendingResult pr = peekPending(mReqId);
         List<MenuNode> roots = (pr != null && pr.menuRoots != null) ? pr.menuRoots : new ArrayList<>();
+        MenuNode rootMeta = pr != null ? pr.rootOptions : null;
         mTreeStack.clear();
-        mTreeStack.add(new LevelFrame(rootTitle, roots));
+        mTreeStack.add(new LevelFrame(rootTitle, roots, rootMeta));
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -1090,7 +1099,7 @@ public class OverlayDialogActivity extends Activity {
                     if (node.isInteractiveLeaf()) {
                         enterInteractiveStep(node);
                     } else if (hasSub) {
-                        mTreeStack.add(new LevelFrame(node.title, node.children));
+                        mTreeStack.add(new LevelFrame(node.title, node.children, node));
                         renderTreeLevel(1);
                     } else {
                         String val = (node.value == null || node.value.isEmpty())
@@ -1102,7 +1111,16 @@ public class OverlayDialogActivity extends Activity {
             }
         }
 
-        renderTreeFooter(false, null, null);
+        boolean hasFrameConfirm = frame.meta != null && !TextUtils.isEmpty(frame.meta.confirmText);
+        if (hasFrameConfirm) {
+            final MenuNode meta = frame.meta;
+            renderTreeFooter(true, meta, () -> {
+                String val = !TextUtils.isEmpty(meta.value) ? meta.value : meta.confirmText;
+                finishWithTreePick(meta, val, null);
+            });
+        } else {
+            renderTreeFooter(false, frame.meta, null);
+        }
         capScrollHeight(items != null && items.size() > 7);
         mTreeScroll.scrollTo(0, 0);
         animateTreeContainer(animDir);

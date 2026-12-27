@@ -193,7 +193,17 @@ public class ScriptApi {
      * Returns the chosen item's value (or edited/selected value), or "" if cancelled.
      */
     public String menu(final String title, final Object rawItems) {
-        String json = menuEx(title, rawItems);
+        return menu(title, rawItems, null);
+    }
+
+    /**
+     * Same as {@link #menu(String, Object)}, with optional root {@code options}:
+     * {@code { confirmText?, cancelText?, confirmValue?, onCancel? }}.
+     * When {@code confirmText} is set, the root list shows a side-by-side native bottom bar
+     * {@code [ cancelText | confirmText ]} and returns {@code confirmValue} on confirm.
+     */
+    public String menu(final String title, final Object rawItems, final Object rawOptions) {
+        String json = menuEx(title, rawItems, rawOptions);
         if (json == null || json.isEmpty()) return "";
         try {
             return new org.json.JSONObject(json).optString("value", "");
@@ -204,18 +214,23 @@ public class ScriptApi {
 
     /**
      * Same as {@link #menu(String, Object)}, but returns a JSON string:
-     * {@code {"value":"...","title":"...","type":"...","path":["一级",...],"key?":"...","text?":"...","selected?":[...]}},
+     * {@code {"value":"...","title":"...","type":"...","path":["一级",...],"key?":"...","text?":"...","selected?":[...],"values?":{...}}},
      * or "" if cancelled.
      */
     public String menuEx(final String title, final Object rawItems) {
+        return menuEx(title, rawItems, null);
+    }
+
+    public String menuEx(final String title, final Object rawItems, final Object rawOptions) {
         java.util.List<OverlayDialogActivity.MenuNode> roots = parseMenuNodes(rawItems, 1);
         if (roots.isEmpty()) {
             log("menu 参数为空或解析失败");
             return "";
         }
 
+        OverlayDialogActivity.MenuNode rootOpts = parseRootMenuOptions(title, rawOptions);
         String reqId = "m_" + System.nanoTime();
-        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.registerMenu(reqId, roots);
+        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.registerMenu(reqId, roots, rootOpts);
         String safeTitle = (title == null ? "请选择" : title).replace("'", "'\\''");
         String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
                 + " -f 0x18080000"
@@ -234,6 +249,49 @@ public class ScriptApi {
             Thread.currentThread().interrupt();
         }
         return pending.choice.get() == 1 && pending.text != null ? pending.text : "";
+    }
+
+    private OverlayDialogActivity.MenuNode parseRootMenuOptions(String title, Object rawOptions) {
+        if (rawOptions == null || rawOptions == org.mozilla.javascript.Context.getUndefinedValue()
+                || rawOptions == org.mozilla.javascript.Scriptable.NOT_FOUND) {
+            return null;
+        }
+        try {
+            OverlayDialogActivity.MenuNode n = new OverlayDialogActivity.MenuNode();
+            n.type = OverlayDialogActivity.TYPE_ITEM;
+            n.title = title == null ? "" : title;
+            if (rawOptions instanceof CharSequence) {
+                String s = rawOptions.toString().trim();
+                if (s.startsWith("{")) {
+                    rawOptions = new org.json.JSONObject(s);
+                } else {
+                    return null;
+                }
+            }
+            if (rawOptions instanceof org.json.JSONObject) {
+                org.json.JSONObject o = (org.json.JSONObject) rawOptions;
+                n.confirmText = o.optString("confirmText", "");
+                n.cancelText = o.optString("cancelText", "");
+                n.onCancel = o.optString("onCancel", "close");
+                n.onConfirm = o.optString("onConfirm", "close");
+                n.value = firstNonEmpty(o.optString("confirmValue", ""), o.optString("value", ""), n.confirmText);
+                return n;
+            }
+            if (rawOptions instanceof org.mozilla.javascript.Scriptable) {
+                org.mozilla.javascript.Scriptable s = (org.mozilla.javascript.Scriptable) rawOptions;
+                n.confirmText = jsPropString(s, "confirmText");
+                n.cancelText = jsPropString(s, "cancelText");
+                String oc = jsPropString(s, "onCancel");
+                n.onCancel = oc.isEmpty() ? "close" : oc;
+                String ok = jsPropString(s, "onConfirm");
+                n.onConfirm = ok.isEmpty() ? "close" : ok;
+                n.value = firstNonEmpty(jsPropString(s, "confirmValue"), jsPropString(s, "value"), n.confirmText);
+                return n;
+            }
+        } catch (Throwable t) {
+            log("menu options 解析失败: " + t.getMessage());
+        }
+        return null;
     }
 
     private java.util.List<OverlayDialogActivity.MenuNode> parseMenuNodes(Object raw, int depth) {
