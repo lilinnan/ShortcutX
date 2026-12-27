@@ -281,6 +281,12 @@ public final class ApiServer {
                     + "api.* 返回值已是原生 JS 类型（字符串即 string）；不要把字符串再 JSON.stringify（会二次转义）；解析模型返回的 JSON 前先 String(x).trim() 并去掉 ``` 代码块标记。"
                     + "脚本也可被加入系统分享面板（「用 ShortcutX 脚本处理」）：此时 triggerAction 为 share，ctx 提供 sharedText / sharedMime / sharedFiles。");
             o.put("ctx", "ctx 字段：triggerAction（快捷键 action；系统分享面板触发时为 \"share\"）、functionId、isScreenLocked（布尔）、foregroundApp；分享触发时另有 sharedText（分享进来的文本，String）、sharedMime（如 text/plain、image/png）、sharedFiles（分享的图片/文件已复制到 App 缓存的本地绝对路径数组，JS Array<string>）。");
+            o.put("fridaEndpoints", "每个脚本独立隔离的 Frida 扩展 REST API（存储于 files/{id}/frida_{pkg}.js，方法表按脚本隔离无前缀）："
+                    + "GET /api/scripts/{id}/frida（列表与状态）；"
+                    + "GET /api/scripts/{id}/frida/{pkg}（读取代码）；"
+                    + "PUT /api/scripts/{id}/frida/{pkg}（保存代码 {code}）；"
+                    + "DELETE /api/scripts/{id}/frida/{pkg}（删除扩展及令牌）；"
+                    + "POST /api/scripts/{id}/frida/{pkg}/call（调用 {method, args?, timeoutMs?}）。");
             return o;
         }
 
@@ -386,6 +392,60 @@ public final class ApiServer {
                 o.put("scriptId", existing.id);
                 o.put("result", resultJson(r));
                 return o;
+            }
+            if ("frida".equals(action) && "GET".equals(method)) {
+                JSONObject o = new JSONObject(FridaHub.listJson(mContext, existing.id));
+                o.put("scriptId", existing.id);
+                return o;
+            }
+            if (action.startsWith("frida/")) {
+                String sub = action.substring("frida/".length());
+                int subSlash = sub.indexOf('/');
+                String pkg = decode(subSlash >= 0 ? sub.substring(0, subSlash) : sub).trim();
+                String subAction = subSlash >= 0 ? sub.substring(subSlash + 1) : "";
+                if (pkg.isEmpty()) return error("缺少目标 App 包名");
+                if (subAction.isEmpty() && "GET".equals(method)) {
+                    String code = com.shortcutx.frida.FridaStore.getScriptForOwner(mContext, existing.id, pkg);
+                    JSONObject o = ok();
+                    o.put("scriptId", existing.id);
+                    o.put("pkg", pkg);
+                    o.put("configured", code != null);
+                    o.put("code", code == null ? "" : code);
+                    return o;
+                }
+                if (subAction.isEmpty() && "PUT".equals(method)) {
+                    JSONObject body = req.jsonBody();
+                    if (body == null) return error("请求体必须是 JSON 对象");
+                    String code = body.has("code") ? body.optString("code", "") : body.optString("script", "");
+                    com.shortcutx.frida.FridaStore.setScriptForOwner(mContext, existing.id, pkg, code);
+                    JSONObject o = ok();
+                    o.put("scriptId", existing.id);
+                    o.put("pkg", pkg);
+                    o.put("saved", true);
+                    o.put("hint", "重启目标 App 后生效");
+                    return o;
+                }
+                if (subAction.isEmpty() && "DELETE".equals(method)) {
+                    boolean removed = com.shortcutx.frida.FridaStore.removeScriptForOwner(mContext, existing.id, pkg);
+                    JSONObject o = ok();
+                    o.put("scriptId", existing.id);
+                    o.put("pkg", pkg);
+                    o.put("removed", removed);
+                    return o;
+                }
+                if ("call".equals(subAction) && "POST".equals(method)) {
+                    JSONObject body = req.jsonBody();
+                    if (body == null) return error("请求体必须是 JSON 对象");
+                    String fnName = body.optString("method", "");
+                    String argsJson = body.has("args") ? body.opt("args").toString() : "[]";
+                    int timeoutMs = body.optInt("timeoutMs", 0);
+                    String rawResp = FridaHub.call(mContext, existing.id, pkg, fnName, argsJson, timeoutMs);
+                    JSONObject o = ok();
+                    o.put("scriptId", existing.id);
+                    o.put("pkg", pkg);
+                    o.put("response", new JSONObject(rawResp));
+                    return o;
+                }
             }
         }
 
