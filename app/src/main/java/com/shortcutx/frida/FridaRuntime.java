@@ -148,9 +148,11 @@ public final class FridaRuntime {
                 if (!reply.getBoolean("hasScript", false)) {
                     return;
                 }
+                String scriptUri = reply.getString("scriptUri");
                 String script = reply.getString("script");
                 String moduleApk = reply.getString("moduleApk");
-                if (script == null || script.isEmpty() || moduleApk == null) {
+                if (((scriptUri == null || scriptUri.isEmpty()) && (script == null || script.isEmpty()))
+                        || moduleApk == null) {
                     Log.w(TAG, pkg + " missing script payload");
                     return;
                 }
@@ -167,8 +169,31 @@ public final class FridaRuntime {
                 extractGadget(moduleApk, lib);
                 writeAtomic(new File(dir, LIB_BASE + ".config.so"),
                         FridaScriptBuilder.buildGadgetConfigJson(LIB_BASE).getBytes(StandardCharsets.UTF_8));
-                writeAtomic(new File(dir, LIB_BASE + ".script.so"),
-                        script.getBytes(StandardCharsets.UTF_8));
+                File scriptTarget = new File(dir, LIB_BASE + ".script.so");
+                if (scriptUri != null && !scriptUri.isEmpty()) {
+                    try (InputStream in = context.getContentResolver().openInputStream(android.net.Uri.parse(scriptUri))) {
+                        if (in == null) {
+                            throw new IllegalStateException("openInputStream returned null for " + scriptUri);
+                        }
+                        File tmp = new File(scriptTarget.getAbsolutePath() + ".tmp");
+                        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                            byte[] buf = new byte[32 * 1024];
+                            int n;
+                            while ((n = in.read(buf)) >= 0) {
+                                fos.write(buf, 0, n);
+                            }
+                            fos.flush();
+                        }
+                        if (!tmp.renameTo(scriptTarget)) {
+                            if (scriptTarget.exists()) //noinspection ResultOfMethodCallIgnored
+                                scriptTarget.delete();
+                            //noinspection ResultOfMethodCallIgnored
+                            tmp.renameTo(scriptTarget);
+                        }
+                    }
+                } else {
+                    writeAtomic(scriptTarget, script.getBytes(StandardCharsets.UTF_8));
+                }
                 System.load(lib.getAbsolutePath());
                 XposedBridge.log(TAG + "frida gadget loaded in " + pkg);
                 // Keep this loader thread alive: the Gadget runtime schedules its JS timers /

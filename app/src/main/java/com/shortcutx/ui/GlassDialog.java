@@ -336,6 +336,105 @@ public final class GlassDialog {
         }
     }
 
+    /** Centered frosted glass multiline code editor dialog with optional delete action. */
+    public static Dialog showCodeEditor(
+            Context ctx,
+            String title,
+            String hint,
+            String initialCode,
+            final OnText onSave,
+            final Runnable onDelete
+    ) {
+        final boolean light = ThemeManager.isLight(ctx);
+        final Dialog dialog = createBaseDialog(ctx, Gravity.CENTER);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+
+        LinearLayout wrapper = new LinearLayout(ctx);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 24), UiKit.dp(ctx, 20), UiKit.dp(ctx, 24));
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.glassSurface(ctx,
+                light ? 0xF8FFFFFF : 0xF51C1E22,
+                light ? 0xF2F5F6F8 : 0xF515171A,
+                ThemeManager.cardStroke(light), 18));
+        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 18));
+
+        TextView t = new TextView(ctx);
+        t.setText(title == null ? "编辑脚本" : title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(ThemeManager.textPrimary(light));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 16), UiKit.dp(ctx, 18), UiKit.dp(ctx, 12));
+        card.addView(t);
+
+        final EditText input = new EditText(ctx);
+        input.setText(initialCode == null ? "" : initialCode);
+        input.setHint(hint == null ? "在此输入 Frida JS 脚本..." : hint);
+        input.setHintTextColor(ThemeManager.textMuted(light));
+        input.setTextColor(ThemeManager.textPrimary(light));
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        input.setTypeface(Typeface.MONOSPACE);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setMinLines(10);
+        input.setMaxLines(16);
+        input.setHorizontallyScrolling(true);
+        input.setVerticalScrollBarEnabled(true);
+        input.setBackground(UiKit.glassSurface(ctx, ThemeManager.subtleFill(light),
+                ThemeManager.subtleFill(light), ThemeManager.cardStroke(light), 12));
+        input.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 10), UiKit.dp(ctx, 12), UiKit.dp(ctx, 10));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.setMargins(UiKit.dp(ctx, 14), 0, UiKit.dp(ctx, 14), UiKit.dp(ctx, 14));
+        card.addView(input, ilp);
+
+        card.addView(hairline(ctx, light));
+
+        LinearLayout footer = new LinearLayout(ctx);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+
+        if (onDelete != null) {
+            TextView delBtn = makeModalBtn(ctx, "移除", ThemeManager.DANGER, false, light);
+            delBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                onDelete.run();
+            });
+            footer.addView(delBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            View vDiv1 = new View(ctx);
+            vDiv1.setBackgroundColor(ThemeManager.divider(light));
+            footer.addView(vDiv1, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        TextView cancelBtn = makeModalBtn(ctx, "取消", ThemeManager.textSecondary(light), false, light);
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        footer.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View vDiv = new View(ctx);
+        vDiv.setBackgroundColor(ThemeManager.divider(light));
+        footer.addView(vDiv, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView saveBtn = makeModalBtn(ctx, "保存", ThemeManager.accent(light), true, light);
+        saveBtn.setOnClickListener(v -> {
+            String code = input.getText().toString();
+            dialog.dismiss();
+            if (onSave != null) onSave.onText(code);
+        });
+        footer.addView(saveBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        card.addView(footer);
+        wrapper.addView(card);
+        dialog.setContentView(wrapper);
+        applyFullWidth(dialog);
+        dialog.show();
+        animatePopIn(card);
+        return dialog;
+    }
+
     private static Dialog createBaseDialog(Context ctx, int gravity) {
         Dialog dialog = new Dialog(ctx);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);

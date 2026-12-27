@@ -438,8 +438,9 @@ public final class SettingsTabRenderer {
                         appName, pkg + (timeStr.isEmpty() ? "" : " · " + timeStr),
                         alive ? "运行中" : "未运行",
                         alive ? ThemeManager.accent(light) : ThemeManager.textMuted(light),
-                        false
+                        true
                 );
+                row.setOnClickListener(v -> activity.editFridaExtensionScript(pkg));
                 row.setOnLongClickListener(v -> {
                     GlassDialog.showConfirm(activity, "移除配置", "确定移除 " + pkg + " ？", "移除", true, () -> {
                         FridaStore.removeScript(activity, pkg);

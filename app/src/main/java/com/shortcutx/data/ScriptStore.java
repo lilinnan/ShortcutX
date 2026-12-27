@@ -21,7 +21,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -49,7 +48,6 @@ public final class ScriptStore {
     private static final String KEY_SHARE_ENABLED_IDS = "share_enabled_ids";
     public static final String SCRIPT_FILE_NAME = "script.js";
     public static final String META_FILE_NAME = "meta.json";
-    private static final Pattern INIT_FN_PATTERN = Pattern.compile("\\bfunction\\s+init\\s*\\(");
     private static final Pattern SETTINGS_FN_PATTERN = Pattern.compile("\\bfunction\\s+settings\\s*\\(");
 
     private static final String PREF_LOGS = "shortcutx_logs";
@@ -291,50 +289,28 @@ public final class ScriptStore {
         templates.add(new ScriptItem(
                 "",
                 "Frida 调用其他 App 功能",
-                "通过 LSPosed 向目标 App 进程注入 Frida 脚本，调用其内部方法/拦截逻辑",
+                "先在脚本菜单「Frida 扩展脚本」为目标 App 指定注入脚本，再在 main 中调用",
                 "// @name Frida 调用其他 App 功能\n"
-                + "// @description init 中配置一次目标脚本，main 中按需调用其内部能力\n"
+                + "// @description 在脚本菜单「Frida 扩展脚本」中为目标 App 配置注入脚本后，即可在此调用\n"
                 + "\n"
                 + "var PKG = \"com.example.app\";\n"
                 + "\n"
-                + "// 仅在首次运行、脚本修改后首次运行，或手动点「执行初始化」时执行一次\n"
-                + "function init(ctx) {\n"
-                + "    // ① 目标 App 进程内运行的 Frida 处理脚本（可用 Java.use / Interceptor 等）\n"
-                + "    var handler = [\n"
-                + "        'sxExport(\"ping\", function () { return \"pong\"; });',\n"
-                + "        'sxExport(\"callStatic\", function (cls, method, sig, args) {',\n"
-                + "        '  var C = Java.use(cls);',\n"
-                + "        '  var impl = C[method].overload.apply(C[method], sig || []);',\n"
-                + "        '  return String(impl.apply(impl, args || []));',\n"
-                + "        '});'\n"
-                + "    ].join(\"\\n\");\n"
-                + "\n"
-                + "    // ② 配置注入（前提：已在 LSPosed 中把目标 App 加入 ShortcutX 的作用域）\n"
-                + "    api.log(api.fridaSetScript(PKG, handler));\n"
-                + "}\n"
-                + "\n"
                 + "function main(ctx) {\n"
-                + "    // ③ 启动目标 App（或手动切到目标 App），等待注入脚本就绪\n"
+                + "    // 启动目标 App，等待注入脚本就绪\n"
                 + "    api.startApp(PKG);\n"
                 + "    for (var i = 0; i < 20; i++) {\n"
                 + "        if (api.fridaStatus(PKG).indexOf('\"alive\":true') >= 0) break;\n"
                 + "        api.sleep(300);\n"
                 + "    }\n"
                 + "\n"
-                + "    // ④ 调用目标 App 内的方法（示例：调用 com.example.Util.doSomething(String)）\n"
-                + "    var r = api.fridaCall(PKG, \"callStatic\", JSON.stringify([\n"
-                + "        \"com.example.Util\", \"doSomething\", [\"java.lang.String\"], [\"arg1\"]\n"
-                + "    ]), 5000);\n"
+                + "    // 调用目标 App 进程内已导出的 sxExport 方法\n"
+                + "    var r = api.fridaCall(PKG, \"ping\", \"[]\", 5000);\n"
                 + "    api.log(\"调用结果: \" + r);\n"
                 + "    api.toast(r);\n"
                 + "}\n",
                 false
         ));
         return templates;
-    }
-
-    public static boolean hasInitFunction(String code) {
-        return code != null && INIT_FN_PATTERN.matcher(code).find();
     }
 
     public static boolean hasSettingsFunction(String code) {
@@ -427,67 +403,6 @@ public final class ScriptStore {
             sm.setDynamicShortcuts(infos);
         } catch (Throwable ignored) {
         }
-    }
-
-    public static String computeCodeHash(String code) {
-        String s = code == null ? "" : code;
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] dig = md.digest(s.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(dig.length * 2);
-            for (byte b : dig) {
-                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
-                sb.append(Character.forDigit(b & 0xF, 16));
-            }
-            return sb.toString();
-        } catch (Throwable t) {
-            return String.valueOf(s.hashCode());
-        }
-    }
-
-    public static String getInitHash(Context context, String scriptId) {
-        if (scriptId == null || scriptId.isEmpty()) return "";
-        ensureMigratedToFiles(context);
-        JSONObject meta = readMetaJson(getMetaFile(context, scriptId));
-        if (meta != null && meta.has("initHash")) {
-            return meta.optString("initHash", "");
-        }
-        return context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
-                .getString(KEY_INIT_HASH_PREFIX + scriptId, "");
-    }
-
-    public static void setInitHash(Context context, String scriptId, String hash) {
-        if (scriptId == null || scriptId.isEmpty()) return;
-        ensureMigratedToFiles(context);
-        File metaFile = getMetaFile(context, scriptId);
-        if (metaFile != null) {
-            JSONObject meta = readMetaJson(metaFile);
-            if (meta == null) meta = new JSONObject();
-            try {
-                meta.put("initHash", hash == null ? "" : hash);
-                writeFileAtomic(metaFile, meta.toString(2));
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    public static void clearInitHash(Context context, String scriptId) {
-        if (scriptId == null || scriptId.isEmpty()) return;
-        File metaFile = getMetaFile(context, scriptId);
-        if (metaFile != null && metaFile.exists()) {
-            JSONObject meta = readMetaJson(metaFile);
-            if (meta != null && meta.has("initHash")) {
-                meta.remove("initHash");
-                try {
-                    writeFileAtomic(metaFile, meta.toString(2));
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
-                .edit()
-                .remove(KEY_INIT_HASH_PREFIX + scriptId)
-                .apply();
     }
 
     public static void markHookActive(Context context) {
@@ -663,7 +578,6 @@ public final class ScriptStore {
         if (dir != null && dir.exists()) {
             deleteRecursive(dir);
         }
-        clearInitHash(context, id);
         setShareEnabled(context, id, false);
         try {
             return TriggerRuleStore.removeScriptReferences(context, id);

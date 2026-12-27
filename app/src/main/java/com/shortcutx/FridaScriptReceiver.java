@@ -8,16 +8,30 @@ import android.util.Log;
 import com.shortcutx.frida.FridaScriptBuilder;
 import com.shortcutx.frida.FridaStore;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+
 /**
  * Manifest receiver that hands the configured Frida handler script to a target App process
- * running {@link FridaRuntime} (injected through LSPosed). The target App asks via an explicit
- * {@code FRIDA_NEED_SCRIPT} broadcast and gets the built script back through the
- * {@code FRIDA_SCRIPT} broadcast.
+ * running {@link FridaRuntime} (injected through LSPosed). Writes the full script to a local
+ * cache file and sends only its {@code content://} URI via broadcast to avoid Binder
+ * {@code TransactionTooLargeException} (512KB limit).
  */
 public class FridaScriptReceiver extends BroadcastReceiver {
 
     private static final String TAG = "ShortcutX-FridaScript";
-    private static final int MAX_SCRIPT_CHARS = 480_000;
+    public static final String CACHE_DIR_NAME = "frida_scripts";
+
+    public static String sanitizePkg(String pkg) {
+        if (pkg == null) return "";
+        return pkg.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+    }
+
+    public static File getScriptCacheFile(Context context, String pkg) {
+        File dir = new File(context.getCacheDir(), CACHE_DIR_NAME);
+        return new File(dir, sanitizePkg(pkg) + ".js");
+    }
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -43,13 +57,30 @@ public class FridaScriptReceiver extends BroadcastReceiver {
                 } catch (Throwable t) {
                     Log.e(TAG, "buildFullScript failed for " + pkg, t);
                 }
-                if (fullScript != null && fullScript.length() > MAX_SCRIPT_CHARS) {
-                    Log.w(TAG, "Script too large for " + pkg + ": " + fullScript.length());
-                    reply.putExtra("hasScript", false);
-                    reply.putExtra("error", "注入脚本过大（" + fullScript.length() + " 字符），请精简到 200KB 以内");
-                } else if (fullScript != null) {
+                if (fullScript != null) {
+                    File outFile = getScriptCacheFile(app, pkg);
+                    File dir = outFile.getParentFile();
+                    if (dir != null && !dir.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        dir.mkdirs();
+                    }
+                    File tmp = new File(outFile.getPath() + ".tmp");
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        fos.write(fullScript.getBytes(StandardCharsets.UTF_8));
+                        fos.flush();
+                    }
+                    if (!tmp.renameTo(outFile)) {
+                        if (outFile.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            outFile.delete();
+                        }
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.renameTo(outFile);
+                    }
+                    String safePkg = sanitizePkg(pkg);
                     reply.putExtra("hasScript", true);
-                    reply.putExtra("script", fullScript);
+                    reply.putExtra("scriptUri", "content://" + ScriptDispatchProvider.AUTHORITY + "/frida_script/" + safePkg);
+                    reply.putExtra("scriptSize", fullScript.length());
                     reply.putExtra("token", FridaStore.getToken(app, pkg));
                     reply.putExtra("moduleApk", app.getApplicationInfo().sourceDir);
                 } else {
@@ -57,7 +88,8 @@ public class FridaScriptReceiver extends BroadcastReceiver {
                 }
                 reply.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
                 app.sendBroadcast(reply);
-                Log.i(TAG, "Script reply sent to " + pkg + " hasScript=" + (fullScript != null));
+                Log.i(TAG, "Script reply sent to " + pkg + " hasScript=" + (fullScript != null)
+                        + " size=" + (fullScript == null ? 0 : fullScript.length()));
             } catch (Throwable t) {
                 Log.e(TAG, "reply failed for " + pkg, t);
             } finally {

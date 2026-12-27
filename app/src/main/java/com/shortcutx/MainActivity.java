@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private static final int REQ_IMPORT_JS = 1001;
     private static final int REQ_EXPORT_BACKUP = 1002;
     private static final int REQ_IMPORT_BACKUP = 1003;
+    private static final int REQ_PICK_FRIDA_APP = 1004;
 
     private static final String MIUI_NO_RESTRICT_KEY = "MILLET_NO_RESTRICT_APP";
 
@@ -616,10 +617,93 @@ public class MainActivity extends Activity {
         startActivityForResult(intent, reqCode);
     }
 
+    public void openFridaExtensionManager(final ScriptItem script) {
+        final org.json.JSONArray apps = com.shortcutx.frida.FridaStore.listPackages(this);
+        final java.util.List<String> labels = new java.util.ArrayList<>();
+        final java.util.List<String> pkgs = new java.util.ArrayList<>();
+        for (int i = 0; i < apps.length(); i++) {
+            try {
+                org.json.JSONObject o = apps.getJSONObject(i);
+                String pkg = o.getString("pkg");
+                String appName = pkg;
+                try {
+                    appName = String.valueOf(getPackageManager().getApplicationLabel(
+                            getPackageManager().getApplicationInfo(pkg, 0)));
+                } catch (Throwable ignored) {
+                }
+                boolean alive = isFridaAlive(pkg);
+                int len = o.optInt("scriptLength", 0);
+                labels.add(appName + " · " + (alive ? "运行中" : "未运行") + " (" + len + " 字)");
+                pkgs.add(pkg);
+            } catch (Throwable ignored) {
+            }
+        }
+        labels.add("+ 添加目标应用");
+        final String title = script == null ? "Frida 扩展脚本" : ("Frida 扩展 · " + script.name);
+        GlassDialog.showMenu(this, title, labels.toArray(new String[0]), which -> {
+            if (which == pkgs.size()) {
+                Intent picker = new Intent(this, AppPickerActivity.class);
+                startActivityForResult(picker, REQ_PICK_FRIDA_APP);
+            } else {
+                editFridaExtensionScript(pkgs.get(which));
+            }
+        });
+    }
+
+    public void editFridaExtensionScript(final String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) return;
+        final String existing = com.shortcutx.frida.FridaStore.getScript(this, pkg);
+        String appName = pkg;
+        try {
+            appName = String.valueOf(getPackageManager().getApplicationLabel(
+                    getPackageManager().getApplicationInfo(pkg, 0)));
+        } catch (Throwable ignored) {
+        }
+        final String defaultCode =
+                "// 运行在目标 App 进程内: " + pkg + "\n"
+                + "// 使用 sxExport(name, fn) 暴露给 ShortcutX 脚本的 api.fridaCall 调用\n"
+                + "sxExport(\"ping\", function () {\n"
+                + "    return \"pong\";\n"
+                + "});\n";
+        Runnable onDelete = existing == null ? null : () -> {
+            GlassDialog.showConfirm(this, "移除扩展脚本", "确定移除 " + pkg + " 的 Frida 扩展脚本？", "移除", true, () -> {
+                com.shortcutx.frida.FridaStore.removeScript(this, pkg);
+                Toast.makeText(this, "已移除", Toast.LENGTH_SHORT).show();
+                refreshCurrentTab();
+            });
+        };
+        GlassDialog.showCodeEditor(
+                this,
+                "Frida · " + appName,
+                "输入目标 App 内运行的 Frida JS 脚本",
+                existing != null ? existing : defaultCode,
+                code -> {
+                    try {
+                        com.shortcutx.frida.FridaStore.setScript(this, pkg, code);
+                        Toast.makeText(this, "已保存 " + pkg + " 扩展脚本（重启目标 App 生效）", Toast.LENGTH_SHORT).show();
+                        refreshCurrentTab();
+                    } catch (Throwable t) {
+                        Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                },
+                onDelete
+        );
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode == REQ_PICK_FRIDA_APP) {
+            String raw = data.getStringExtra(AppPickerActivity.EXTRA_RESULT_KEY);
+            if (raw != null && !raw.trim().isEmpty()) {
+                int slash = raw.indexOf('/');
+                String pkg = slash > 0 ? raw.substring(0, slash) : raw.trim();
+                editFridaExtensionScript(pkg);
+            }
+            return;
+        }
+        if (data.getData() == null) return;
         Uri uri = data.getData();
         if (requestCode == REQ_IMPORT_JS) {
             importScriptFromUri(uri);

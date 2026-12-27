@@ -9,7 +9,11 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
+
+import java.io.File;
+import java.io.FileNotFoundException;
 
 /**
  * Receives shortcut trigger dispatches from MainHook inside system_server via ContentResolver.call(),
@@ -82,6 +86,27 @@ public class ScriptDispatchProvider extends ContentProvider {
             if (fgRaw.contains(full)) return true;
         }
         return false;
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (uri == null || getContext() == null) {
+            throw new FileNotFoundException("null uri");
+        }
+        String path = uri.getPath();
+        if (path != null && path.startsWith("/frida_script/")) {
+            String rawPkg = path.substring("/frida_script/".length());
+            String safePkg = FridaScriptReceiver.sanitizePkg(rawPkg);
+            if (safePkg.isEmpty() || safePkg.contains("..") || safePkg.contains("/")) {
+                throw new FileNotFoundException("invalid pkg: " + rawPkg);
+            }
+            File file = FridaScriptReceiver.getScriptCacheFile(getContext(), safePkg);
+            if (!file.exists() || !file.isFile()) {
+                throw new FileNotFoundException("script file not found: " + safePkg);
+            }
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+        }
+        throw new FileNotFoundException("unsupported uri: " + uri);
     }
 
     @Override public Cursor query(Uri u, String[] p, String s, String[] sa, String so) { return null; }

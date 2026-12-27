@@ -256,7 +256,6 @@ public class ScriptEditorActivity extends Activity {
             String curCode = mEditor.getText().toString();
             java.util.List<String> opts = new java.util.ArrayList<>();
             if (ScriptStore.hasSettingsFunction(curCode)) opts.add("脚本设置");
-            if (ScriptStore.hasInitFunction(curCode)) opts.add("执行初始化");
             boolean shareOn = ScriptStore.isShareEnabled(this, mScriptId);
             opts.add(shareOn ? "移除分享入口" : "设为分享入口");
             opts.add("导出 .js 文件");
@@ -272,8 +271,6 @@ public class ScriptEditorActivity extends Activity {
                             Toast.makeText(this, "设置执行失败: " + res.error, Toast.LENGTH_SHORT).show();
                         }
                     }));
-                } else if ("执行初始化".equals(choice)) {
-                    runInitWithConsole();
                 } else if ("设为分享入口".equals(choice) || "移除分享入口".equals(choice)) {
                     saveCurrent(false);
                     boolean next = !shareOn;
@@ -400,31 +397,6 @@ public class ScriptEditorActivity extends Activity {
         chip.setLayoutParams(lp);
         chip.setOnClickListener(onClick);
         bar.addView(chip);
-    }
-
-    private void runInitWithConsole() {
-        saveCurrent(false);
-        mConsolePanel.setVisibility(View.VISIBLE);
-        mConsoleHeader.setText("初始化中...");
-        mConsoleHeader.setTextColor(ThemeManager.WARN);
-        mConsoleBody.setText("正在执行 init(ctx)...");
-
-        ScriptEngine.runInitAsync(this, mScriptId, res -> runOnUiThread(() -> {
-            if (res.ok) {
-                mConsoleHeader.setText("初始化完成 · " + res.elapsedMs + " ms");
-                mConsoleHeader.setTextColor(ThemeManager.accent(mLight));
-                mConsoleBody.setText(res.output == null || res.output.isEmpty() ? "(无输出)" : res.output);
-                mConsoleBody.setTextColor(ThemeManager.textPrimary(mLight));
-            } else {
-                mConsoleHeader.setText("初始化异常 · " + res.elapsedMs + " ms");
-                mConsoleHeader.setTextColor(ThemeManager.DANGER);
-                String text = res.error == null ? "未知错误" : res.error;
-                if (res.output != null && !res.output.isEmpty()) text += "\n" + res.output;
-                mConsoleBody.setText(text);
-                mConsoleBody.setTextColor(ThemeManager.DANGER);
-                if (res.errorLine > 0) jumpToLine(res.errorLine);
-            }
-        }));
     }
 
     private void runWithConsole() {

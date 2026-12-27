@@ -222,7 +222,7 @@ public final class ScriptsTabRenderer {
         opts.add("编辑");
         opts.add("运行");
         if (ScriptStore.hasSettingsFunction(item.code)) opts.add("脚本设置");
-        if (ScriptStore.hasInitFunction(item.code)) opts.add("执行初始化");
+        opts.add("Frida 扩展脚本");
         final boolean shareEnabled = ScriptStore.isShareEnabled(activity, item.id);
         opts.add(shareEnabled ? "移除分享入口" : "设为分享入口");
         final boolean hasSource = !TextUtils.isEmpty(item.sourceUrl);
@@ -243,15 +243,12 @@ public final class ScriptsTabRenderer {
                         Toast.makeText(activity, "设置执行失败: " + res.error, Toast.LENGTH_SHORT).show();
                     }
                 }));
+            } else if ("Frida 扩展脚本".equals(choice)) {
+                activity.openFridaExtensionManager(item);
             } else if ("设为分享入口".equals(choice) || "移除分享入口".equals(choice)) {
                 boolean next = !shareEnabled;
                 ScriptStore.setShareEnabled(activity, item.id, next);
                 Toast.makeText(activity, next ? "已加入系统分享面板" : "已从系统分享面板移除", Toast.LENGTH_SHORT).show();
-            } else if ("执行初始化".equals(choice)) {
-                Toast.makeText(activity, "正在初始化", Toast.LENGTH_SHORT).show();
-                ScriptEngine.runInitAsync(activity, item.id, res -> activity.runOnUiThread(() ->
-                        Toast.makeText(activity, res.ok ? "初始化完成" : ("初始化失败: " + res.error),
-                                Toast.LENGTH_SHORT).show()));
             } else if ("更新远程脚本".equals(choice)) {
                 activity.fetchAndSaveFromUrl(item.sourceUrl, item.id);
             } else if ("删除".equals(choice)) {
