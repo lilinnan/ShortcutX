@@ -282,6 +282,7 @@ public class ScriptApi {
                 n.confirmDisabledReason = o.optString("confirmDisabledReason", "");
                 n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
                 n.keepOpen = o.optBoolean("keepOpen", false);
+                n.interceptBack = o.optBoolean("interceptBack", false);
                 if (o.has("popToDepth")) n.popToDepth = Math.max(1, o.optInt("popToDepth", 1));
                 if (o.has("navPath")) n.navPath = parseStringList(o.opt("navPath"));
                 n.onCancel = o.optString("onCancel", "close");
@@ -297,6 +298,7 @@ public class ScriptApi {
                 n.confirmDisabledReason = jsPropString(s, "confirmDisabledReason");
                 n.showCancel = jsPropBool(s, "showCancel", true);
                 n.keepOpen = jsPropBool(s, "keepOpen", false);
+                n.interceptBack = jsPropBool(s, "interceptBack", false);
                 Double ptd = jsPropDouble(s, "popToDepth");
                 if (ptd != null) n.popToDepth = Math.max(1, (int) Math.round(ptd));
                 Object np = s.get("navPath", s);

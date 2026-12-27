@@ -145,6 +145,7 @@ public class OverlayDialogActivity extends Activity {
             MenuNode newMeta = rootOptions != null ? rootOptions : oldRoot.meta;
             if (rootOptions != null) {
                 act.mKeepOpen = rootOptions.keepOpen;
+                act.mInterceptBack = rootOptions.interceptBack;
             }
 
             // Decide target navigation path inside the refreshed tree
@@ -289,6 +290,7 @@ public class OverlayDialogActivity extends Activity {
         public String confirmDisabledReason;
         public boolean showCancel = true;
         public boolean keepOpen = false;
+        public boolean interceptBack = false;
         public int popToDepth = 0; // 1 = root, 2 = first submenu, etc. (0 = default root)
         public List<String> navPath;
         public boolean multiline = true;
@@ -395,6 +397,7 @@ public class OverlayDialogActivity extends Activity {
     private int mProgressMax = 100;
     private boolean mCancelable = true;
     private boolean mKeepOpen = false;
+    private boolean mInterceptBack = false;
     private int mCountdownLeft = 0;
     private Runnable mCountdownTick = null;
 
@@ -1037,6 +1040,7 @@ public class OverlayDialogActivity extends Activity {
         List<MenuNode> roots = (pr != null && pr.menuRoots != null) ? pr.menuRoots : new ArrayList<>();
         MenuNode rootMeta = pr != null ? pr.rootOptions : null;
         mKeepOpen = rootMeta != null && rootMeta.keepOpen;
+        mInterceptBack = rootMeta != null && rootMeta.interceptBack;
         mTreeStack.clear();
         mTreeStack.add(new LevelFrame(rootTitle, roots, rootMeta));
 
@@ -2092,6 +2096,10 @@ public class OverlayDialogActivity extends Activity {
     }
 
     private void popTreeLevel() {
+        if (mKeepOpen && mInterceptBack && (mEditingNode != null || mTreeStack.size() > 1)) {
+            deliverBackEventToJs();
+            return;
+        }
         if (mEditingNode != null) {
             renderTreeLevel(-1);
             return;
@@ -2101,6 +2109,44 @@ public class OverlayDialogActivity extends Activity {
             renderTreeLevel(-1);
         } else {
             finishWithAnimation(-1, null);
+        }
+    }
+
+    private void deliverBackEventToJs() {
+        if (mDelivered) return;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("action", "back");
+            obj.put("value", "__back__");
+            obj.put("type", "back");
+            String curTitle = mEditingNode != null
+                    ? (mEditingNode.title == null ? "" : mEditingNode.title)
+                    : (mTreeStack.isEmpty() ? "" : mTreeStack.get(mTreeStack.size() - 1).title);
+            obj.put("title", curTitle);
+            obj.put("depth", mTreeStack.size() + (mEditingNode != null ? 1 : 0));
+            if (mEditingNode != null && !TextUtils.isEmpty(mEditingNode.key)) {
+                obj.put("key", mEditingNode.key);
+            }
+            JSONArray path = new JSONArray();
+            for (int i = 1; i < mTreeStack.size(); i++) {
+                path.put(mTreeStack.get(i).title);
+            }
+            if (mEditingNode != null && mEditingNode.title != null) {
+                path.put(mEditingNode.title);
+            }
+            obj.put("path", path);
+            if (!mCollectedValues.isEmpty()) {
+                JSONObject valsObj = new JSONObject();
+                for (Map.Entry<String, String> e : mCollectedValues.entrySet()) {
+                    valsObj.put(e.getKey(), e.getValue());
+                }
+                obj.put("values", valsObj);
+            }
+            mDelivered = true;
+            finishResult(mReqId, 1, obj.toString());
+        } catch (Throwable t) {
+            mDelivered = true;
+            finishResult(mReqId, 1, "__back__");
         }
     }
 
