@@ -183,11 +183,14 @@ public class ScriptApi {
     }
 
     /**
-     * Shows a centered custom Liquid Glass multi-level menu (up to 3 levels deep).
+     * Shows a centered custom Liquid Glass multi-level menu (unlimited nesting depth).
      * Accepts a JS Array of items (or JSON array string). Each item can be:
      * - String shorthand (title = value)
-     * - Object { title, subtitle?, right?, value?, children?: [...] }
-     * Returns the chosen item's value (or title if value omitted), or "" if cancelled.
+     * - Object { title, subtitle?, right?, value?, key?, type?, defaultValue?, hint?,
+     *            multiline?, format?, min?, max?, step?, unit?, options?, children?: [...] }
+     * Supported types: item(default), input/text, password, number/integer, decimal/float,
+     * date, time, datetime, slider/range, switch/toggle/bool, multi/checkbox, color, rating/rate.
+     * Returns the chosen item's value (or edited/selected value), or "" if cancelled.
      */
     public String menu(final String title, final Object rawItems) {
         String json = menuEx(title, rawItems);
@@ -201,7 +204,8 @@ public class ScriptApi {
 
     /**
      * Same as {@link #menu(String, Object)}, but returns a JSON string:
-     * {@code {"value":"...","title":"...","path":["一级","二级","三级"]}}, or "" if cancelled.
+     * {@code {"value":"...","title":"...","type":"...","path":["一级",...],"key?":"...","text?":"...","selected?":[...]}},
+     * or "" if cancelled.
      */
     public String menuEx(final String title, final Object rawItems) {
         java.util.List<OverlayDialogActivity.MenuNode> roots = parseMenuNodes(rawItems, 1);
@@ -225,7 +229,7 @@ public class ScriptApi {
             return "";
         }
         try {
-            pending.latch.await(120, TimeUnit.SECONDS);
+            pending.latch.await(180, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
@@ -234,7 +238,7 @@ public class ScriptApi {
 
     private java.util.List<OverlayDialogActivity.MenuNode> parseMenuNodes(Object raw, int depth) {
         java.util.List<OverlayDialogActivity.MenuNode> out = new java.util.ArrayList<>();
-        if (raw == null || depth > OverlayDialogActivity.MAX_MENU_DEPTH) return out;
+        if (raw == null || depth > OverlayDialogActivity.MAX_PARSE_DEPTH) return out;
         try {
             if (raw instanceof CharSequence) {
                 String s = raw.toString().trim();
@@ -300,15 +304,14 @@ public class ScriptApi {
             OverlayDialogActivity.MenuNode n = new OverlayDialogActivity.MenuNode();
             n.title = firstNonEmpty(o.optString("title", ""), o.optString("name", ""), o.optString("label", ""));
             if (n.title.isEmpty()) return null;
-            n.subtitle = firstNonEmpty(o.optString("subtitle", ""), o.optString("desc", ""), "");
-            if (n.subtitle.isEmpty()) n.subtitle = null;
-            n.rightText = firstNonEmpty(o.optString("right", ""), o.optString("rightText", ""), o.optString("badge", ""));
-            if (n.rightText.isEmpty()) n.rightText = null;
+            String sub = firstNonEmpty(o.optString("subtitle", ""), o.optString("desc", ""), "");
+            n.subtitle = sub.isEmpty() ? null : sub;
+            String rt = firstNonEmpty(o.optString("right", ""), o.optString("rightText", ""), o.optString("badge", ""));
+            n.rightText = rt.isEmpty() ? null : rt;
             n.value = o.optString("value", "");
             n.key = o.optString("key", "");
-            String type = o.optString("type", "");
-            n.isInput = "input".equalsIgnoreCase(type) || o.optBoolean("input", false);
-            if (n.isInput) {
+            n.type = normalizeNodeType(o.optString("type", ""), o.optBoolean("input", false));
+            if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
                         o.optString("defaultValue", ""),
                         o.optString("default", ""),
@@ -318,8 +321,19 @@ public class ScriptApi {
                     n.defaultValue = n.value;
                 }
                 n.hint = o.optString("hint", "");
+                n.format = o.optString("format", "");
+                n.unit = o.optString("unit", "");
                 n.multiline = !o.has("multiline") || o.optBoolean("multiline", true);
-            } else if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
+                if (o.has("min")) { n.min = o.optDouble("min", 0); n.hasMin = !Double.isNaN(n.min); }
+                if (o.has("max")) { n.max = o.optDouble("max", 100); n.hasMax = !Double.isNaN(n.max); }
+                if (o.has("step")) { double st = o.optDouble("step", 1); if (!Double.isNaN(st) && st > 0) n.step = st; }
+                if (OverlayDialogActivity.TYPE_MULTI.equals(n.type)) {
+                    Object opts = o.opt("options");
+                    if (opts == null) opts = o.opt("items");
+                    if (opts == null) opts = o.opt("children");
+                    n.options = parseStringList(opts);
+                }
+            } else if (depth < OverlayDialogActivity.MAX_PARSE_DEPTH) {
                 Object ch = o.opt("children");
                 if (ch == null) ch = o.opt("items");
                 java.util.List<OverlayDialogActivity.MenuNode> subs = parseMenuNodes(ch, depth + 1);
@@ -338,9 +352,8 @@ public class ScriptApi {
             n.rightText = rt.isEmpty() ? null : rt;
             n.value = jsPropString(s, "value");
             n.key = jsPropString(s, "key");
-            String type = jsPropString(s, "type");
-            n.isInput = "input".equalsIgnoreCase(type) || jsPropBool(s, "input", false);
-            if (n.isInput) {
+            n.type = normalizeNodeType(jsPropString(s, "type"), jsPropBool(s, "input", false));
+            if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
                         jsPropString(s, "defaultValue"),
                         jsPropString(s, "default"),
@@ -350,8 +363,22 @@ public class ScriptApi {
                     n.defaultValue = n.value;
                 }
                 n.hint = jsPropString(s, "hint");
+                n.format = jsPropString(s, "format");
+                n.unit = jsPropString(s, "unit");
                 n.multiline = jsPropBool(s, "multiline", true);
-            } else if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
+                Double mn = jsPropDouble(s, "min");
+                if (mn != null) { n.min = mn; n.hasMin = true; }
+                Double mx = jsPropDouble(s, "max");
+                if (mx != null) { n.max = mx; n.hasMax = true; }
+                Double st = jsPropDouble(s, "step");
+                if (st != null && st > 0) n.step = st;
+                if (OverlayDialogActivity.TYPE_MULTI.equals(n.type)) {
+                    Object opts = s.get("options", s);
+                    if (opts == null || opts == org.mozilla.javascript.Scriptable.NOT_FOUND) opts = s.get("items", s);
+                    if (opts == null || opts == org.mozilla.javascript.Scriptable.NOT_FOUND) opts = s.get("children", s);
+                    n.options = parseStringList(opts);
+                }
+            } else if (depth < OverlayDialogActivity.MAX_PARSE_DEPTH) {
                 Object ch = s.get("children", s);
                 if (ch == null || ch == org.mozilla.javascript.Scriptable.NOT_FOUND) {
                     ch = s.get("items", s);
@@ -362,6 +389,120 @@ public class ScriptApi {
             return n;
         }
         return null;
+    }
+
+    private String normalizeNodeType(String rawType, boolean inputFlag) {
+        if (inputFlag && (rawType == null || rawType.isEmpty())) return OverlayDialogActivity.TYPE_INPUT;
+        if (rawType == null) return OverlayDialogActivity.TYPE_ITEM;
+        String t = rawType.trim().toLowerCase(Locale.ROOT);
+        switch (t) {
+            case "input":
+            case "text":
+            case "textarea":
+                return OverlayDialogActivity.TYPE_INPUT;
+            case "password":
+            case "pwd":
+                return OverlayDialogActivity.TYPE_PASSWORD;
+            case "number":
+            case "int":
+            case "integer":
+                return OverlayDialogActivity.TYPE_NUMBER;
+            case "decimal":
+            case "float":
+            case "double":
+                return OverlayDialogActivity.TYPE_DECIMAL;
+            case "date":
+                return OverlayDialogActivity.TYPE_DATE;
+            case "time":
+                return OverlayDialogActivity.TYPE_TIME;
+            case "datetime":
+            case "date_time":
+            case "timestamp":
+                return OverlayDialogActivity.TYPE_DATETIME;
+            case "slider":
+            case "range":
+            case "seekbar":
+                return OverlayDialogActivity.TYPE_SLIDER;
+            case "switch":
+            case "toggle":
+            case "bool":
+            case "boolean":
+                return OverlayDialogActivity.TYPE_SWITCH;
+            case "multi":
+            case "multiselect":
+            case "checkbox":
+            case "checks":
+                return OverlayDialogActivity.TYPE_MULTI;
+            case "color":
+            case "colour":
+                return OverlayDialogActivity.TYPE_COLOR;
+            case "rating":
+            case "rate":
+            case "star":
+                return OverlayDialogActivity.TYPE_RATING;
+            default:
+                return OverlayDialogActivity.TYPE_ITEM;
+        }
+    }
+
+    private java.util.List<String> parseStringList(Object raw) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (raw == null || raw == org.mozilla.javascript.Scriptable.NOT_FOUND
+                || raw == org.mozilla.javascript.Context.getUndefinedValue()) {
+            return out;
+        }
+        try {
+            if (raw instanceof org.json.JSONArray) {
+                org.json.JSONArray arr = (org.json.JSONArray) raw;
+                for (int i = 0; i < arr.length(); i++) {
+                    Object el = arr.opt(i);
+                    if (el instanceof org.json.JSONObject) {
+                        out.add(((org.json.JSONObject) el).optString("title", String.valueOf(el)));
+                    } else if (el != null) {
+                        out.add(String.valueOf(el));
+                    }
+                }
+            } else if (raw instanceof org.mozilla.javascript.NativeArray) {
+                org.mozilla.javascript.NativeArray na = (org.mozilla.javascript.NativeArray) raw;
+                int len = (int) na.getLength();
+                for (int i = 0; i < len; i++) {
+                    Object el = na.get(i, na);
+                    if (el instanceof org.mozilla.javascript.Scriptable) {
+                        String t = jsPropString((org.mozilla.javascript.Scriptable) el, "title");
+                        out.add(t.isEmpty() ? String.valueOf(el) : t);
+                    } else if (el != null) {
+                        out.add(String.valueOf(el));
+                    }
+                }
+            } else if (raw instanceof CharSequence) {
+                String s = raw.toString().trim();
+                if (s.startsWith("[")) return parseStringList(new org.json.JSONArray(s));
+                for (String p : s.split(",")) {
+                    if (!p.trim().isEmpty()) out.add(p.trim());
+                }
+            } else if (raw instanceof Object[]) {
+                for (Object el : (Object[]) raw) {
+                    if (el != null) out.add(String.valueOf(el));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private Double jsPropDouble(org.mozilla.javascript.Scriptable s, String key) {
+        Object v = s.get(key, s);
+        if (v == null || v == org.mozilla.javascript.Scriptable.NOT_FOUND
+                || v == org.mozilla.javascript.Context.getUndefinedValue()) {
+            return null;
+        }
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        try {
+            String str = String.valueOf(v).trim();
+            return str.isEmpty() ? null : Double.parseDouble(str);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private boolean jsPropBool(org.mozilla.javascript.Scriptable s, String key, boolean fallback) {

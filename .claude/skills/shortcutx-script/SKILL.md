@@ -63,7 +63,20 @@ function main(ctx) {
 - 必须定义入口函数 `function main(ctx) { ... }`；没有 `main` 会报错。
 - 可选初始化函数 `function init(ctx) { ... }`：仅在脚本首次运行或代码发生修改后（按代码 SHA-256 指纹判断）自动执行一次，适合写入默认 `api.storeSet(...)` 等一次性持久化配置；用户也可在 App 编辑器/脚本列表的 `···` 菜单中手动点「执行初始化」。
 - `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
-- 多级弹窗菜单：`api.menu(title, items)` / `api.menuEx(title, items)` 支持最多 3 级列表跳转，以及带默认值的可编辑输入框节点（`type: "input"`, `defaultValue`, `key`, `hint`, `multiline`）；`menu` 返回选中 `value` 或编辑后文本（取消返回 `""`），`menuEx` 返回 JSON 字符串 `{"value","title","path","text?","key?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
+- 无限级弹窗菜单：`api.menu(title, items)` / `api.menuEx(title, items)` 支持**无限层级**列表跳转与多种交互控件（`type`）：
+  - `item`（默认）：普通选项或带 `children`/`items` 的子菜单（无限嵌套）
+  - `input` / `text`：文本输入框（`defaultValue`, `hint`, `multiline`）
+  - `password`：密码输入框（带显示/隐藏切换）
+  - `number` / `integer` / `decimal`：数字/小数输入（`min`, `max`, `defaultValue`, `hint`）
+  - `date`：日期滚轮选择器（`defaultValue` 如 `"2026-12-27"`，可选 `format`，默认 `yyyy-MM-dd`）
+  - `time`：24 小时时间滚轮选择器（`defaultValue` 如 `"14:30"`，可选 `format`，默认 `HH:mm`）
+  - `datetime`：日期+时间组合滚轮选择器（`defaultValue` 如 `"2026-12-27 14:30"`，可选 `format`，默认 `yyyy-MM-dd HH:mm`）
+  - `slider` / `range`：滑块（`min`, `max`, `step`, `unit`, `defaultValue`）
+  - `switch` / `toggle` / `bool`：开关项（`defaultValue: "true"/"false"`，点击翻转并返回新值）
+  - `multi` / `checkbox`：多选列表（`options: [...]`, `defaultValue` 为逗号分隔或数组；`menuEx` 额外返回 `selected` 数组）
+  - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
+  - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
+  - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
 - **Rhino ES6 限制**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
   **禁止** `async/await`、可选链 `?.`、空值合并 `??`、`console.log`、`setTimeout`、`Promise`、ES2020+ 新语法。
   等待用 `api.sleep(毫秒)`；写日志用 `api.log()`。
@@ -153,34 +166,32 @@ api.log("action=" + ctx.triggerAction + " fg=" + ctx.foregroundApp);
 var idx = api.choose("快捷操作", ["选项A", "选项B"]);
 if (idx === 0) { /* ... */ }
 
-// 弹出多级自定义菜单（最多 3 级，支持带默认值的可编辑输入框项）
-var raw = api.menuEx("快捷中心", [
+// 弹出无限级自定义菜单（支持日期/时间/日期时间/文本/密码/数字/滑块/开关/多选/颜色/评分）
+var raw = api.menuEx("自定义弹窗", [
     {
-        title: "日常工具",
-        subtitle: "可选副标题",
+        title: "日期与时间",
         children: [
-            { title: "直接执行", value: "run_a" },
-            {
-                title: "三级分组",
-                children: [
-                    { title: "子项1", value: "sub_1" }
-                ]
-            },
-            {
-                title: "自定义备注",
-                type: "input",
-                key: "note",
-                defaultValue: api.storeGet("note_default", "默认内容"),
-                hint: "请输入或修改内容",
-                multiline: true
-            }
+            { title: "选择日期", type: "date", key: "date", defaultValue: "2026-12-27" },
+            { title: "选择时间", type: "time", key: "time", defaultValue: "14:30" },
+            { title: "日期时间", type: "datetime", key: "dt", defaultValue: "2026-12-27 14:30" }
         ]
     },
-    { title: "快捷开关", right: "开关", value: "toggle" }
+    {
+        title: "输入与控件",
+        children: [
+            { title: "自定义备注", type: "input", key: "note", defaultValue: api.storeGet("note_default", "默认内容"), hint: "请输入", multiline: true },
+            { title: "金额", type: "decimal", key: "amount", defaultValue: "28.5", min: 0, max: 99999 },
+            { title: "亮度", type: "slider", key: "bright", defaultValue: "60", min: 0, max: 100, step: 5, unit: "%" },
+            { title: "自动同步", type: "switch", key: "sync", defaultValue: "true" },
+            { title: "标签多选", type: "multi", key: "tags", options: ["餐饮", "交通", "购物"], defaultValue: "餐饮" },
+            { title: "颜色", type: "color", key: "color", defaultValue: "#07C160" },
+            { title: "评分", type: "rating", key: "rate", defaultValue: "4", max: 5 }
+        ]
+    }
 ]);
 if (raw) {
-    var picked = JSON.parse(raw); // { value, title, path, text?, key? }
-    api.log(picked.key === "note" ? picked.text : picked.value);
+    var picked = JSON.parse(raw); // { value, title, type, path, key?, text?, selected? }
+    api.log(picked.key + " = " + picked.value);
 }
 
 // 解析 HTTP JSON

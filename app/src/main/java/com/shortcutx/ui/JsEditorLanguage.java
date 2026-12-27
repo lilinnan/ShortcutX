@@ -38,8 +38,8 @@ public class JsEditorLanguage extends EmptyLanguage {
             {"api.notify", "api.notify(\"标题\", \"内容\")", "发送系统通知"},
             {"api.alert", "api.alert(\"标题\", \"内容\")", "弹出提示弹窗（免悬浮窗权限）"},
             {"api.choose", "api.choose(\"请选择\", [\"选项1\", \"选项2\"])", "弹出单级选择菜单返回索引"},
-            {"api.menu", "api.menu(\"标题\", [{ title: \"分组\", children: [{ title: \"编辑项\", type: \"input\", defaultValue: \"默认内容\", hint: \"请输入\" }] }])", "弹出多级列表弹窗（最多3级，支持 type:'input' 带默认值可编辑输入框），返回选中值或编辑后文本"},
-            {"api.menuEx", "api.menuEx(\"标题\", [{ title: \"分组\", children: [{ title: \"编辑项\", type: \"input\", key: \"k1\", defaultValue: \"默认内容\" }] }])", "弹出多级列表弹窗（最多3级，支持 type:'input'），返回 JSON {value,text,key,title,path}"},
+            {"api.menu", "api.menu(\"标题\", [{ title: \"分组\", children: [{ title: \"日期\", type: \"date\" }] }])", "弹出无限级自定义列表弹窗，支持 type: input/text/password/number/decimal/date/time/datetime/slider/switch/multi/color/rating，返回选中或编辑后的值"},
+            {"api.menuEx", "api.menuEx(\"标题\", [{ title: \"分组\", children: [{ title: \"日期时间\", type: \"datetime\", key: \"dt\", defaultValue: \"2026-12-27 14:30\" }] }])", "弹出无限级自定义列表弹窗（同上），返回 JSON {value,title,type,path,key?,text?,selected?}"},
             {"api.sleep", "api.sleep(500)", "延时等待（毫秒）"},
             {"api.vibrate", "api.vibrate(40)", "震动反馈（毫秒）"},
             // Clipboard
