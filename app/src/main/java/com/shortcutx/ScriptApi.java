@@ -136,7 +136,7 @@ public class ScriptApi {
         String safeTitle = (title == null ? "ShortcutX" : title).replace("'", "'\\''");
         String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
         String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
-                + " -f 0x10080000"
+                + " -f 0x18080000"
                 + " --es mode alert"
                 + " --es title '" + safeTitle + "'"
                 + " --es message '" + safeMsg + "'");
@@ -164,7 +164,7 @@ public class ScriptApi {
             arrArg.append(items[i].replace(",", "，").replace("'", "'\\''"));
         }
         String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
-                + " -f 0x10080000"
+                + " -f 0x18080000"
                 + " --es mode choose"
                 + " --es req_id '" + reqId + "'"
                 + " --es title '" + safeTitle + "'"
@@ -205,18 +205,22 @@ public class ScriptApi {
      */
     public String menuEx(final String title, final Object rawItems) {
         java.util.List<OverlayDialogActivity.MenuNode> roots = parseMenuNodes(rawItems, 1);
-        if (roots.isEmpty()) return "";
+        if (roots.isEmpty()) {
+            log("menu 参数为空或解析失败");
+            return "";
+        }
 
         String reqId = "m_" + System.nanoTime();
         OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.registerMenu(reqId, roots);
         String safeTitle = (title == null ? "请选择" : title).replace("'", "'\\''");
         String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
-                + " -f 0x10080000"
+                + " -f 0x18080000"
                 + " --es mode " + OverlayDialogActivity.MODE_TREE_MENU
                 + " --es req_id '" + reqId + "'"
                 + " --es title '" + safeTitle + "'");
         if (out.contains("Error")) {
             OverlayDialogActivity.finishResult(reqId, -1, null);
+            log("menu 弹窗启动失败: " + out);
             toast("弹窗启动失败");
             return "";
         }
@@ -933,7 +937,7 @@ public class ScriptApi {
         String safeTitle = (title == null ? "确认" : title).replace("'", "'\\''");
         String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
         String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
-                + " -f 0x10080000 --es mode confirm"
+                + " -f 0x18080000 --es mode confirm"
                 + " --es req_id '" + reqId + "'"
                 + " --es title '" + safeTitle + "'"
                 + " --es message '" + safeMsg + "'");
@@ -956,7 +960,7 @@ public class ScriptApi {
         String safeHint = (hint == null ? "" : hint).replace("'", "'\\''");
         String safeDef = (defaultText == null ? "" : defaultText).replace("'", "'\\''");
         String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
-                + " -f 0x10080000 --es mode prompt"
+                + " -f 0x18080000 --es mode prompt"
                 + " --es req_id '" + reqId + "'"
                 + " --es title '" + safeTitle + "'"
                 + " --es hint '" + safeHint + "'"

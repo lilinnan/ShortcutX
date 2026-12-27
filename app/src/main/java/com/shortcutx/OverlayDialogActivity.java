@@ -121,6 +121,8 @@ public class OverlayDialogActivity extends Activity {
     private String mReqId;
     private boolean mDelivered = false;
     private boolean mClosing = false;
+    private int mPendingChoice = -1;
+    private String mPendingText = null;
     private FrameLayout mRoot;
     private LinearLayout mCard;
 
@@ -533,24 +535,30 @@ public class OverlayDialogActivity extends Activity {
     private void finishWithAnimation(final int choiceIndex, final String text) {
         if (mClosing) return;
         mClosing = true;
-        if (!mDelivered) {
-            mDelivered = true;
-            finishResult(mReqId, choiceIndex, text);
-        }
+        mPendingChoice = choiceIndex;
+        mPendingText = text;
         ValueAnimator dim = ValueAnimator.ofArgb(0x73000000, 0x00000000);
-        dim.setDuration(150);
+        dim.setDuration(130);
         dim.addUpdateListener(a -> mRoot.setBackgroundColor((int) a.getAnimatedValue()));
         dim.start();
 
         mCard.animate()
                 .alpha(0f).scaleX(0.96f).scaleY(0.96f)
-                .setDuration(150)
+                .setDuration(130)
                 .setInterpolator(new AccelerateInterpolator())
                 .withEndAction(() -> {
                     finish();
                     overridePendingTransition(0, 0);
+                    deliverIfNeeded();
                 })
                 .start();
+    }
+
+    private void deliverIfNeeded() {
+        if (!mDelivered) {
+            mDelivered = true;
+            finishResult(mReqId, mPendingChoice, mPendingText);
+        }
     }
 
     @Override
@@ -564,10 +572,7 @@ public class OverlayDialogActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (!mDelivered) {
-            mDelivered = true;
-            finishResult(mReqId, -1);
-        }
+        deliverIfNeeded();
         super.onDestroy();
     }
 }
