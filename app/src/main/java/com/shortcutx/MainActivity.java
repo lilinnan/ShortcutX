@@ -622,35 +622,216 @@ public class MainActivity extends Activity {
         if (script == null || script.id == null || script.id.isEmpty()) return;
         final String ownerId = script.id;
         final org.json.JSONArray apps = com.shortcutx.frida.FridaStore.listPackagesForOwner(this, ownerId);
-        final java.util.List<String> labels = new java.util.ArrayList<>();
-        final java.util.List<String> pkgs = new java.util.ArrayList<>();
-        for (int i = 0; i < apps.length(); i++) {
-            try {
-                org.json.JSONObject o = apps.getJSONObject(i);
-                String pkg = o.getString("pkg");
-                String appName = pkg;
+        final boolean light = ThemeManager.isLight(this);
+
+        final android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        android.view.Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            w.setGravity(Gravity.CENTER);
+            w.setDimAmount(0.45f);
+            w.setWindowAnimations(0);
+        }
+        dialog.setCanceledOnTouchOutside(true);
+
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setPadding(UiKit.dp(this, 24), UiKit.dp(this, 24), UiKit.dp(this, 24), UiKit.dp(this, 24));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.glassSurface(this,
+                light ? 0xF5FFFFFF : 0xF21C1E22,
+                light ? 0xEEF5F6F8 : 0xF215171A,
+                ThemeManager.cardStroke(light), 18));
+        UiKit.applyRoundedOutline(card, UiKit.dp(this, 18));
+
+        // Header
+        TextView title = new TextView(this);
+        title.setText("Frida 扩展脚本");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(ThemeManager.textPrimary(light));
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 16), UiKit.dp(this, 18), UiKit.dp(this, 4));
+        card.addView(title);
+
+        TextView subTitle = new TextView(this);
+        subTitle.setText(script.name);
+        subTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subTitle.setTextColor(ThemeManager.textMuted(light));
+        subTitle.setGravity(Gravity.CENTER);
+        subTitle.setPadding(UiKit.dp(this, 18), 0, UiKit.dp(this, 18), UiKit.dp(this, 14));
+        card.addView(subTitle);
+
+        View topDiv = new View(this);
+        topDiv.setBackgroundColor(ThemeManager.divider(light));
+        card.addView(topDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (apps.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("尚未添加目标应用");
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            empty.setTextColor(ThemeManager.textMuted(light));
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 28), UiKit.dp(this, 18), UiKit.dp(this, 28));
+            list.addView(empty);
+        } else {
+            for (int i = 0; i < apps.length(); i++) {
                 try {
-                    appName = String.valueOf(getPackageManager().getApplicationLabel(
-                            getPackageManager().getApplicationInfo(pkg, 0)));
+                    if (i > 0) list.addView(UiKit.makeInsetDivider(this, light));
+                    org.json.JSONObject o = apps.getJSONObject(i);
+                    final String pkg = o.getString("pkg");
+                    String appName = pkg;
+                    android.graphics.drawable.Drawable icon = null;
+                    try {
+                        android.content.pm.ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
+                        appName = String.valueOf(getPackageManager().getApplicationLabel(ai));
+                        icon = getPackageManager().getApplicationIcon(ai);
+                    } catch (Throwable ignored) {
+                    }
+                    boolean alive = isFridaAlive(pkg);
+
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 12), UiKit.dp(this, 16), UiKit.dp(this, 12));
+                    UiKit.applyPressEffect(row, light);
+                    row.setOnClickListener(v -> {
+                        dialog.dismiss();
+                        editFridaExtensionScript(ownerId, pkg);
+                    });
+
+                    if (icon != null) {
+                        android.widget.ImageView iv = new android.widget.ImageView(this);
+                        iv.setImageDrawable(icon);
+                        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                                UiKit.dp(this, 36), UiKit.dp(this, 36));
+                        ivLp.setMargins(0, 0, UiKit.dp(this, 12), 0);
+                        row.addView(iv, ivLp);
+                    }
+
+                    LinearLayout textCol = new LinearLayout(this);
+                    textCol.setOrientation(LinearLayout.VERTICAL);
+
+                    TextView nameTv = new TextView(this);
+                    nameTv.setText(appName);
+                    nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                    nameTv.setTextColor(ThemeManager.textPrimary(light));
+                    nameTv.setMaxLines(1);
+                    nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    textCol.addView(nameTv);
+
+                    TextView pkgTv = new TextView(this);
+                    pkgTv.setText(pkg);
+                    pkgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    pkgTv.setTextColor(ThemeManager.textMuted(light));
+                    pkgTv.setMaxLines(1);
+                    pkgTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    pkgTv.setPadding(0, UiKit.dp(this, 2), 0, 0);
+                    textCol.addView(pkgTv);
+
+                    row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    // Clean status pill with subtle dot
+                    LinearLayout badge = new LinearLayout(this);
+                    badge.setOrientation(LinearLayout.HORIZONTAL);
+                    badge.setGravity(Gravity.CENTER_VERTICAL);
+                    badge.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 3), UiKit.dp(this, 8), UiKit.dp(this, 3));
+                    int dotColor = alive ? ThemeManager.accent(light) : ThemeManager.textMuted(light);
+                    int badgeBg = alive
+                            ? (light ? 0x1607C160 : 0x2407C160)
+                            : (light ? 0x10000000 : 0x1AFFFFFF);
+                    android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                    bg.setCornerRadius(UiKit.dp(this, 999));
+                    bg.setColor(badgeBg);
+                    badge.setBackground(bg);
+
+                    View dot = new View(this);
+                    android.graphics.drawable.GradientDrawable dotBg = new android.graphics.drawable.GradientDrawable();
+                    dotBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                    dotBg.setColor(dotColor);
+                    dot.setBackground(dotBg);
+                    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                            UiKit.dp(this, 6), UiKit.dp(this, 6));
+                    dlp.setMargins(0, 0, UiKit.dp(this, 5), 0);
+                    badge.addView(dot, dlp);
+
+                    TextView st = new TextView(this);
+                    st.setText(alive ? "运行中" : "未运行");
+                    st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    st.setTextColor(dotColor);
+                    badge.addView(st);
+
+                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    blp.setMargins(UiKit.dp(this, 8), 0, 0, 0);
+                    row.addView(badge, blp);
+
+                    list.addView(row);
                 } catch (Throwable ignored) {
                 }
-                boolean alive = isFridaAlive(pkg);
-                labels.add(appName + " · " + (alive ? "运行中" : "未运行"));
-                pkgs.add(pkg);
-            } catch (Throwable ignored) {
             }
         }
-        labels.add("+ 添加目标应用");
-        GlassDialog.showMenu(this, "Frida 扩展 · " + script.name, labels.toArray(new String[0]), which -> {
-            if (which == pkgs.size()) {
-                mPendingFridaOwnerScriptId = ownerId;
-                Intent picker = new Intent(this, AppPickerActivity.class);
-                picker.putExtra(AppPickerActivity.EXTRA_APP_ONLY, true);
-                startActivityForResult(picker, REQ_PICK_FRIDA_APP);
-            } else {
-                editFridaExtensionScript(ownerId, pkgs.get(which));
-            }
+
+        if (apps.length() > 4) {
+            ScrollView sv = new ScrollView(this);
+            sv.addView(list);
+            card.addView(sv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 280)));
+        } else {
+            card.addView(list);
+        }
+
+        View botDiv = new View(this);
+        botDiv.setBackgroundColor(ThemeManager.divider(light));
+        card.addView(botDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView cancelBtn = new TextView(this);
+        cancelBtn.setText("取消");
+        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        cancelBtn.setTextColor(ThemeManager.textSecondary(light));
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14));
+        UiKit.applyPressEffect(cancelBtn, light);
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        footer.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View vDiv = new View(this);
+        vDiv.setBackgroundColor(ThemeManager.divider(light));
+        footer.addView(vDiv, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView addBtn = new TextView(this);
+        addBtn.setText("添加应用");
+        addBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        addBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        addBtn.setTextColor(ThemeManager.accent(light));
+        addBtn.setGravity(Gravity.CENTER);
+        addBtn.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14));
+        UiKit.applyPressEffect(addBtn, light);
+        addBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            mPendingFridaOwnerScriptId = ownerId;
+            Intent picker = new Intent(this, AppPickerActivity.class);
+            picker.putExtra(AppPickerActivity.EXTRA_APP_ONLY, true);
+            startActivityForResult(picker, REQ_PICK_FRIDA_APP);
         });
+        footer.addView(addBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        card.addView(footer);
+        wrapper.addView(card);
+        dialog.setContentView(wrapper);
+        if (w != null) {
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
     }
 
     public void editFridaExtensionScript(final String ownerScriptId, final String pkg) {
