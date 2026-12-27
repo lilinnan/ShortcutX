@@ -1,6 +1,7 @@
 package com.shortcutx;
 
 import com.shortcutx.data.ScriptItem;
+import com.shortcutx.data.ScriptPrefsXml;
 import com.shortcutx.data.ScriptStore;
 import com.shortcutx.data.AiConfigStore;
 
@@ -1500,23 +1501,44 @@ public class ScriptApi {
     }
 
     public String storeGet(String key, String defaultValue) {
+        if (mScriptId != null) {
+            return ScriptPrefsXml.get(mContext, mScriptId, key, defaultValue);
+        }
         return kvPrefs().getString(key, defaultValue);
     }
 
     public void storeSet(String key, String value) {
+        if (mScriptId != null) {
+            ScriptPrefsXml.put(mContext, mScriptId, key, value);
+            return;
+        }
         kvPrefs().edit().putString(key, value).apply();
     }
 
     public void storeRemove(String key) {
+        if (mScriptId != null) {
+            ScriptPrefsXml.remove(mContext, mScriptId, key);
+            return;
+        }
         kvPrefs().edit().remove(key).apply();
     }
 
     public void storeClear() {
+        if (mScriptId != null) {
+            ScriptPrefsXml.clear(mContext, mScriptId);
+            return;
+        }
         kvPrefs().edit().clear().apply();
     }
 
     public String storeKeys() {
         org.json.JSONArray arr = new org.json.JSONArray();
+        if (mScriptId != null) {
+            for (String k : ScriptPrefsXml.keys(mContext, mScriptId)) {
+                arr.put(k);
+            }
+            return arr.toString();
+        }
         for (String k : kvPrefs().getAll().keySet()) {
             arr.put(k);
         }

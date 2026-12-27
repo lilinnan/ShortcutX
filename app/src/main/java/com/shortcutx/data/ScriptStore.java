@@ -16,6 +16,10 @@ import com.shortcutx.ShareTargetActivity;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -39,9 +43,12 @@ public final class ScriptStore {
     private static final String PREF_SCRIPTS = "shortcutx_scripts";
     private static final String KEY_SCRIPTS_JSON = "scripts_json";
     private static final String KEY_SEEDED = "seeded_v2";
+    private static final String KEY_MIGRATED_FILES = "migrated_files_v1";
     private static final String KEY_LAST_HOOK_TS = "last_hook_ts";
     private static final String KEY_INIT_HASH_PREFIX = "init_hash_";
     private static final String KEY_SHARE_ENABLED_IDS = "share_enabled_ids";
+    public static final String SCRIPT_FILE_NAME = "script.js";
+    public static final String META_FILE_NAME = "meta.json";
     private static final Pattern INIT_FN_PATTERN = Pattern.compile("\\bfunction\\s+init\\s*\\(");
     private static final Pattern SETTINGS_FN_PATTERN = Pattern.compile("\\bfunction\\s+settings\\s*\\(");
 
@@ -334,9 +341,29 @@ public final class ScriptStore {
         return code != null && SETTINGS_FN_PATTERN.matcher(code).find();
     }
 
-    /** Deletes the script's isolated KV storage (`shortcutx_kv_<scriptId>`). */
+    public static File getScriptDir(Context context, String scriptId) {
+        return ScriptPrefsXml.getScriptDir(context, scriptId);
+    }
+
+    public static File getScriptFile(Context context, String scriptId) {
+        File dir = getScriptDir(context, scriptId);
+        return dir == null ? null : new File(dir, SCRIPT_FILE_NAME);
+    }
+
+    public static File getMetaFile(Context context, String scriptId) {
+        File dir = getScriptDir(context, scriptId);
+        return dir == null ? null : new File(dir, META_FILE_NAME);
+    }
+
+    public static File getPrefsFile(Context context, String scriptId) {
+        return ScriptPrefsXml.getPrefsFile(context, scriptId);
+    }
+
+    /** Deletes the script's isolated KV storage (`files/<scriptId>/prefs.xml` and any legacy pref). */
     public static void clearScriptStorage(Context context, String scriptId) {
         if (scriptId == null || scriptId.isEmpty()) return;
+        ScriptPrefsXml.clear(context, scriptId);
+        ScriptPrefsXml.evictCache(scriptId);
         String prefName = ScriptApi.PREF_KV_PREFIX + scriptId;
         try {
             context.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit();
@@ -420,20 +447,43 @@ public final class ScriptStore {
 
     public static String getInitHash(Context context, String scriptId) {
         if (scriptId == null || scriptId.isEmpty()) return "";
+        ensureMigratedToFiles(context);
+        JSONObject meta = readMetaJson(getMetaFile(context, scriptId));
+        if (meta != null && meta.has("initHash")) {
+            return meta.optString("initHash", "");
+        }
         return context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
                 .getString(KEY_INIT_HASH_PREFIX + scriptId, "");
     }
 
     public static void setInitHash(Context context, String scriptId, String hash) {
         if (scriptId == null || scriptId.isEmpty()) return;
-        context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_INIT_HASH_PREFIX + scriptId, hash == null ? "" : hash)
-                .apply();
+        ensureMigratedToFiles(context);
+        File metaFile = getMetaFile(context, scriptId);
+        if (metaFile != null) {
+            JSONObject meta = readMetaJson(metaFile);
+            if (meta == null) meta = new JSONObject();
+            try {
+                meta.put("initHash", hash == null ? "" : hash);
+                writeFileAtomic(metaFile, meta.toString(2));
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     public static void clearInitHash(Context context, String scriptId) {
         if (scriptId == null || scriptId.isEmpty()) return;
+        File metaFile = getMetaFile(context, scriptId);
+        if (metaFile != null && metaFile.exists()) {
+            JSONObject meta = readMetaJson(metaFile);
+            if (meta != null && meta.has("initHash")) {
+                meta.remove("initHash");
+                try {
+                    writeFileAtomic(metaFile, meta.toString(2));
+                } catch (Exception ignored) {
+                }
+            }
+        }
         context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_INIT_HASH_PREFIX + scriptId)
@@ -467,7 +517,53 @@ public final class ScriptStore {
         return ShortcutTriggers.CUSTOM_PREFIX + "fn_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
     }
 
+    /**
+     * One-time automatic migration from legacy {@code shared_prefs/shortcutx_scripts.xml}
+     * ({@code scripts_json} + {@code init_hash_*}) and {@code shared_prefs/shortcutx_kv_<id>.xml}
+     * into {@code files/<scriptId>/{script.js, meta.json, prefs.xml}}.
+     */
+    public static synchronized void ensureMigratedToFiles(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_MIGRATED_FILES, false)) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit();
+        String raw = prefs.getString(KEY_SCRIPTS_JSON, null);
+        boolean migratedAny = false;
+        if (raw != null && !raw.trim().isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    String id = o.optString("id", "").trim();
+                    if (id.isEmpty()) continue;
+                    ScriptItem item = new ScriptItem(
+                            id,
+                            o.optString("name", id),
+                            o.optString("description", ""),
+                            o.optString("code", ""),
+                            o.optBoolean("builtIn", false),
+                            o.optString("sourceUrl", "")
+                    );
+                    String legacyHash = prefs.getString(KEY_INIT_HASH_PREFIX + id, "");
+                    writeScriptToDir(context, item, legacyHash);
+                    ScriptPrefsXml.migrateFromSharedPrefs(context, id);
+                    editor.remove(KEY_INIT_HASH_PREFIX + id);
+                    migratedAny = true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (migratedAny) {
+            editor.putBoolean(KEY_SEEDED, true);
+        }
+        editor.remove(KEY_SCRIPTS_JSON);
+        editor.putBoolean(KEY_MIGRATED_FILES, true);
+        editor.commit();
+    }
+
     public static synchronized void ensureSeeded(Context context) {
+        ensureMigratedToFiles(context);
         SharedPreferences prefs = context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE);
         if (prefs.getBoolean(KEY_SEEDED, false)) {
             return;
@@ -487,93 +583,212 @@ public final class ScriptStore {
                 DEFAULT_QIANJI_AI_CODE,
                 true
         ));
-        saveAll(context, list);
+        for (ScriptItem item : list) {
+            writeScriptToDir(context, item, null);
+        }
         prefs.edit().putBoolean(KEY_SEEDED, true).apply();
     }
 
     public static synchronized List<ScriptItem> getAll(Context context) {
         ensureSeeded(context);
-        SharedPreferences prefs = context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_SCRIPTS_JSON, "[]");
         List<ScriptItem> result = new ArrayList<>();
-        try {
-            JSONArray arr = new JSONArray(raw);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.getJSONObject(i);
-                result.add(new ScriptItem(
-                        o.optString("id"),
-                        o.optString("name"),
-                        o.optString("description"),
-                        o.optString("code"),
-                        o.optBoolean("builtIn", false),
-                        o.optString("sourceUrl", "")
-                ));
+        File filesDir = context.getFilesDir();
+        if (filesDir == null || !filesDir.exists()) return result;
+        File[] children = filesDir.listFiles();
+        if (children == null) return result;
+        for (File dir : children) {
+            if (!dir.isDirectory()) continue;
+            ScriptItem item = readScriptFromDir(dir);
+            if (item != null) {
+                result.add(item);
             }
-        } catch (Exception ignored) {
         }
+        Collections.sort(result, (a, b) -> {
+            if (a.builtIn != b.builtIn) return a.builtIn ? -1 : 1;
+            return a.id.compareToIgnoreCase(b.id);
+        });
         return result;
     }
 
     public static synchronized ScriptItem findById(Context context, String id) {
-        if (id == null) return null;
-        for (ScriptItem item : getAll(context)) {
-            if (id.equals(item.id)) return item;
-        }
-        return null;
+        if (id == null || id.trim().isEmpty()) return null;
+        ensureSeeded(context);
+        File dir = getScriptDir(context, id);
+        if (dir == null || !dir.isDirectory()) return null;
+        return readScriptFromDir(dir);
     }
 
     public static synchronized void saveAll(Context context, List<ScriptItem> items) {
-        JSONArray arr = new JSONArray();
-        try {
+        ensureMigratedToFiles(context);
+        Set<String> keepIds = new HashSet<>();
+        if (items != null) {
             for (ScriptItem item : items) {
-                JSONObject o = new JSONObject();
-                o.put("id", item.id);
-                o.put("name", item.name);
-                o.put("description", item.description);
-                o.put("code", item.code);
-                o.put("builtIn", item.builtIn);
-                o.put("sourceUrl", item.sourceUrl == null ? "" : item.sourceUrl);
-                arr.put(o);
+                if (item == null || item.id == null || item.id.trim().isEmpty()) continue;
+                writeScriptToDir(context, item, null);
+                keepIds.add(ScriptPrefsXml.sanitizeId(item.id));
             }
-        } catch (Exception ignored) {
         }
-        context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_SCRIPTS_JSON, arr.toString())
-                .apply();
+        File filesDir = context.getFilesDir();
+        if (filesDir != null && filesDir.exists()) {
+            File[] children = filesDir.listFiles();
+            if (children != null) {
+                for (File dir : children) {
+                    if (!dir.isDirectory()) continue;
+                    File js = new File(dir, SCRIPT_FILE_NAME);
+                    if (js.exists() && !keepIds.contains(dir.getName())) {
+                        ScriptPrefsXml.evictCache(dir.getName());
+                        deleteRecursive(dir);
+                    }
+                }
+            }
+        }
     }
 
     public static synchronized void upsert(Context context, ScriptItem item) {
-        List<ScriptItem> items = getAll(context);
-        boolean updated = false;
-        for (int i = 0; i < items.size(); i++) {
-            if (items.get(i).id.equals(item.id)) {
-                items.set(i, item);
-                updated = true;
-                break;
-            }
-        }
-        if (!updated) items.add(item);
-        saveAll(context, items);
+        if (item == null || item.id == null || item.id.trim().isEmpty()) return;
+        ensureSeeded(context);
+        writeScriptToDir(context, item, null);
     }
 
     /**
-     * Deletes the script and clears every shortcut binding / rule reference to it.
+     * Deletes the script folder (`files/<scriptId>/`) and clears every shortcut binding / rule reference to it.
      *
      * @return number of cleared binding references
      */
     public static synchronized int delete(Context context, String id) {
-        List<ScriptItem> items = getAll(context);
-        items.removeIf(item -> item.id.equals(id));
-        saveAll(context, items);
-        clearInitHash(context, id);
+        if (id == null || id.trim().isEmpty()) return 0;
+        ensureSeeded(context);
         clearScriptStorage(context, id);
+        File dir = getScriptDir(context, id);
+        if (dir != null && dir.exists()) {
+            deleteRecursive(dir);
+        }
+        clearInitHash(context, id);
         setShareEnabled(context, id, false);
         try {
             return TriggerRuleStore.removeScriptReferences(context, id);
         } catch (Throwable t) {
             return 0;
         }
+    }
+
+    private static ScriptItem readScriptFromDir(File dir) {
+        File jsFile = new File(dir, SCRIPT_FILE_NAME);
+        if (!jsFile.exists() || !jsFile.isFile()) return null;
+        String code = readFileUtf8(jsFile);
+        if (code == null) code = "";
+        JSONObject meta = readMetaJson(new File(dir, META_FILE_NAME));
+        String fallbackId = dir.getName();
+        String[] header = parseHeaderMeta(code, fallbackId);
+        if (meta != null) {
+            String id = meta.optString("id", fallbackId);
+            if (id.isEmpty()) id = fallbackId;
+            String name = meta.optString("name", header[0]);
+            if (name.isEmpty()) name = header[0];
+            String desc = meta.optString("description", header[1]);
+            boolean builtIn = meta.optBoolean("builtIn", false);
+            String sourceUrl = meta.optString("sourceUrl", "");
+            return new ScriptItem(id, name, desc, code, builtIn, sourceUrl);
+        }
+        return new ScriptItem(fallbackId, header[0], header[1], code, false, "");
+    }
+
+    private static void writeScriptToDir(Context context, ScriptItem item, String overrideInitHash) {
+        File dir = getScriptDir(context, item.id);
+        if (dir == null) return;
+        if (!dir.exists() && !dir.mkdirs()) return;
+
+        File jsFile = new File(dir, SCRIPT_FILE_NAME);
+        writeFileAtomic(jsFile, item.code == null ? "" : item.code);
+
+        File metaFile = new File(dir, META_FILE_NAME);
+        JSONObject existing = readMetaJson(metaFile);
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("id", item.id);
+            meta.put("name", item.name == null ? "" : item.name);
+            meta.put("description", item.description == null ? "" : item.description);
+            meta.put("builtIn", item.builtIn);
+            meta.put("sourceUrl", item.sourceUrl == null ? "" : item.sourceUrl);
+            String hashToKeep = overrideInitHash != null
+                    ? overrideInitHash
+                    : (existing != null ? existing.optString("initHash", "") : "");
+            if (!hashToKeep.isEmpty()) {
+                meta.put("initHash", hashToKeep);
+            }
+            writeFileAtomic(metaFile, meta.toString(2));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static JSONObject readMetaJson(File file) {
+        if (file == null || !file.exists() || !file.isFile()) return null;
+        String text = readFileUtf8(file);
+        if (text == null || text.trim().isEmpty()) return null;
+        try {
+            return new JSONObject(text);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String readFileUtf8(File file) {
+        try (FileInputStream fis = new FileInputStream(file);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) >= 0) {
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void writeFileAtomic(File target, String content) {
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
+        }
+        File tmp = new File(target.getPath() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+            try {
+                fos.getFD().sync();
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+            return;
+        }
+        if (!tmp.renameTo(target)) {
+            if (target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.renameTo(target);
+        }
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursive(child);
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
     }
 
     public static String exportBackupJson(Context context) {
