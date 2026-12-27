@@ -128,19 +128,54 @@ public class OverlayDialogActivity extends Activity {
             if (act.isFinishing() || act.isDestroyed() || act.mClosing) return;
             act.mReqId = reqId;
             act.mDelivered = false;
-            if (!act.mTreeStack.isEmpty()) {
-                LevelFrame oldRoot = act.mTreeStack.get(0);
-                String newTitle = (title != null && !title.isEmpty()) ? title : oldRoot.title;
-                List<MenuNode> newItems = items != null ? items : oldRoot.items;
-                MenuNode newMeta = rootOptions != null ? rootOptions : oldRoot.meta;
-                act.mTreeStack.set(0, new LevelFrame(newTitle, newItems, newMeta));
-                if (rootOptions != null) {
-                    act.mKeepOpen = rootOptions.keepOpen;
-                }
-                if (act.mTreeStack.size() == 1 && act.mEditingNode == null) {
-                    act.renderTreeLevel(0);
+            act.mEditingNode = null;
+            if (act.mActiveTreeInput != null) {
+                act.hideKeyboard(act.mActiveTreeInput);
+                act.mActiveTreeInput = null;
+            }
+            if (act.mTreeStack.isEmpty()) return;
+
+            LevelFrame oldRoot = act.mTreeStack.get(0);
+            String newTitle = (title != null && !title.isEmpty()) ? title : oldRoot.title;
+            List<MenuNode> newItems = items != null ? items : oldRoot.items;
+            MenuNode newMeta = rootOptions != null ? rootOptions : oldRoot.meta;
+            if (rootOptions != null) {
+                act.mKeepOpen = rootOptions.keepOpen;
+            }
+
+            // Decide target navigation path inside the refreshed tree
+            List<String> targetPath = new ArrayList<>();
+            if (rootOptions != null && rootOptions.navPath != null && !rootOptions.navPath.isEmpty()) {
+                targetPath.addAll(rootOptions.navPath);
+            } else if (rootOptions != null && rootOptions.popToDepth > 1) {
+                int maxKeep = Math.min(rootOptions.popToDepth, act.mTreeStack.size());
+                for (int i = 1; i < maxKeep; i++) {
+                    String t = act.mTreeStack.get(i).title;
+                    if (t != null && !t.isEmpty()) targetPath.add(t);
                 }
             }
+            // Default when neither navPath nor popToDepth>1 is given: reset cleanly to root (depth 1)
+
+            act.mTreeStack.clear();
+            act.mTreeStack.add(new LevelFrame(newTitle, newItems, newMeta));
+
+            List<MenuNode> cursor = newItems;
+            for (String segment : targetPath) {
+                if (cursor == null || segment == null) break;
+                MenuNode matched = null;
+                for (MenuNode n : cursor) {
+                    if (segment.equals(n.title) && !n.isInteractiveLeaf()
+                            && n.children != null && !n.children.isEmpty()) {
+                        matched = n;
+                        break;
+                    }
+                }
+                if (matched == null) break;
+                act.mTreeStack.add(new LevelFrame(matched.title, matched.children, matched));
+                cursor = matched.children;
+            }
+
+            act.renderTreeLevel(0);
         });
         return true;
     }
@@ -248,6 +283,8 @@ public class OverlayDialogActivity extends Activity {
         public String confirmDisabledReason;
         public boolean showCancel = true;
         public boolean keepOpen = false;
+        public int popToDepth = 0; // 1 = root, 2 = first submenu, etc. (0 = default root)
+        public List<String> navPath;
         public boolean multiline = true;
         public double min = 0;
         public double max = 100;

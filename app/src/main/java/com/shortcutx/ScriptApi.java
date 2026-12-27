@@ -282,6 +282,8 @@ public class ScriptApi {
                 n.confirmDisabledReason = o.optString("confirmDisabledReason", "");
                 n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
                 n.keepOpen = o.optBoolean("keepOpen", false);
+                if (o.has("popToDepth")) n.popToDepth = Math.max(1, o.optInt("popToDepth", 1));
+                if (o.has("navPath")) n.navPath = parseStringList(o.opt("navPath"));
                 n.onCancel = o.optString("onCancel", "close");
                 n.onConfirm = o.optString("onConfirm", "close");
                 n.value = firstNonEmpty(o.optString("confirmValue", ""), o.optString("value", ""), n.confirmText);
@@ -295,6 +297,13 @@ public class ScriptApi {
                 n.confirmDisabledReason = jsPropString(s, "confirmDisabledReason");
                 n.showCancel = jsPropBool(s, "showCancel", true);
                 n.keepOpen = jsPropBool(s, "keepOpen", false);
+                Double ptd = jsPropDouble(s, "popToDepth");
+                if (ptd != null) n.popToDepth = Math.max(1, (int) Math.round(ptd));
+                Object np = s.get("navPath", s);
+                if (np != null && np != org.mozilla.javascript.Scriptable.NOT_FOUND
+                        && np != org.mozilla.javascript.Context.getUndefinedValue()) {
+                    n.navPath = parseStringList(np);
+                }
                 String oc = jsPropString(s, "onCancel");
                 n.onCancel = oc.isEmpty() ? "close" : oc;
                 String ok = jsPropString(s, "onConfirm");

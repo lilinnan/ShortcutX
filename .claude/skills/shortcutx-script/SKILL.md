@@ -81,7 +81,7 @@ function main(ctx) {
   - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
   - **根页面与子菜单底部按钮栏（第 3 参数 `options`）**：
     - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, confirmDisabled?, confirmDisabledReason?, showCancel?, keepOpen?, onCancel? }`；
-    - **`keepOpen: true`（推荐用于动态重算/实时分摊/校验流程）**：点击任意叶子项、提交 `form` 或点确认按钮时**窗口不关闭**，直接返回事件 JSON 给 JS；JS 重算后再次调用 `api.menuEx(newTitle, newItems, { ..., keepOpen: true })` 会**原地无缝刷新**并等待下一次操作；最后调 `api.closeMenu()` 关闭弹窗（用户点取消/点外部则自动关闭并返回 `""`）。
+    - **`keepOpen: true`（推荐用于动态重算/实时分摊/校验流程）**：点击任意叶子项、提交 `form` 或点确认按钮时**窗口不关闭**，直接返回事件 JSON 给 JS；JS 重算后再次调用 `api.menuEx(newTitle, newItems, { ..., keepOpen: true })` 会**原地无缝刷新**并等待下一次操作（默认退回第 1 层根页；可传 **`popToDepth: 2`** 按当前层数保留并刷新对应子页，或传 **`navPath: ["商品1", "分类"]`** 按标题精准定位到刷新后的指定子页！）。最后调 `api.closeMenu()` 关闭弹窗（用户点取消/点外部则自动关闭并返回 `""`）。
     - **`confirmDisabled: true` + `confirmDisabledReason`**：底部确认按钮置灰，用户点击时弹出 Toast 说明原因。
     - **`menuEx` 返回约定**：`type: "form"` 暂存进 `values` 时为**扁平写入** `values[field.key] = value`；也可调用 `api.updateMenu(title, items, options?)` 原地无闪屏刷新。
   - **自定义确定/取消行为**（任意节点可选字段）：
