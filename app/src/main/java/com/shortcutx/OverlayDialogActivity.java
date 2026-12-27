@@ -1057,7 +1057,7 @@ public class OverlayDialogActivity extends Activity {
         backIcon.setIconStyle(ThemeManager.textPrimary(mLight), false);
         int iconSz = UiKit.dp(this, 20);
         mTreeBackWrap.addView(backIcon, new FrameLayout.LayoutParams(iconSz, iconSz, Gravity.CENTER));
-        mTreeBackWrap.setOnClickListener(v -> popTreeLevel());
+        mTreeBackWrap.setOnClickListener(v -> popTreeLevel("header"));
         header.addView(mTreeBackWrap);
 
         LinearLayout titleCol = new LinearLayout(this);
@@ -1121,7 +1121,7 @@ public class OverlayDialogActivity extends Activity {
                 cancelBtn.setOnClickListener(v -> {
                     hideKeyboard(mActiveTreeInput);
                     if ("back".equals(cancelAction)) {
-                        popTreeLevel();
+                        popTreeLevel("button");
                     } else {
                         finishWithAnimation(-1, null);
                     }
@@ -1156,7 +1156,7 @@ public class OverlayDialogActivity extends Activity {
             TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
             cancelBtn.setOnClickListener(v -> {
                 if ("back".equals(cancelAction)) {
-                    popTreeLevel();
+                    popTreeLevel("button");
                 } else {
                     finishWithAnimation(-1, null);
                 }
@@ -2095,9 +2095,9 @@ public class OverlayDialogActivity extends Activity {
         }
     }
 
-    private void popTreeLevel() {
+    private void popTreeLevel(String source) {
         if (mKeepOpen && mInterceptBack && (mEditingNode != null || mTreeStack.size() > 1)) {
-            deliverBackEventToJs();
+            deliverBackEventToJs(source);
             return;
         }
         if (mEditingNode != null) {
@@ -2112,11 +2112,12 @@ public class OverlayDialogActivity extends Activity {
         }
     }
 
-    private void deliverBackEventToJs() {
+    private void deliverBackEventToJs(String source) {
         if (mDelivered) return;
         try {
             JSONObject obj = new JSONObject();
             obj.put("action", "back");
+            obj.put("source", source == null ? "unknown" : source);
             obj.put("value", "__back__");
             obj.put("type", "back");
             String curTitle = mEditingNode != null
@@ -2176,7 +2177,7 @@ public class OverlayDialogActivity extends Activity {
             if (mEditingNode != null) {
                 renderTreeLevel(-1);
             } else {
-                popTreeLevel();
+                popTreeLevel("confirm_back");
             }
             return;
         }
@@ -2369,7 +2370,7 @@ public class OverlayDialogActivity extends Activity {
     public void onBackPressed() {
         if (!mCancelable) return;
         if (mEditingNode != null || mTreeStack.size() > 1) {
-            popTreeLevel();
+            popTreeLevel("system");
             return;
         }
         finishWithAnimation(-1);
