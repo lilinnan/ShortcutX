@@ -1122,6 +1122,8 @@ public class OverlayDialogActivity extends Activity {
                     hideKeyboard(mActiveTreeInput);
                     if ("back".equals(cancelAction)) {
                         popTreeLevel("button");
+                    } else if ("intercept".equals(cancelAction) && mKeepOpen) {
+                        deliverBackEventToJs("button", "cancel");
                     } else {
                         finishWithAnimation(-1, null);
                     }
@@ -1157,6 +1159,8 @@ public class OverlayDialogActivity extends Activity {
             cancelBtn.setOnClickListener(v -> {
                 if ("back".equals(cancelAction)) {
                     popTreeLevel("button");
+                } else if ("intercept".equals(cancelAction) && mKeepOpen) {
+                    deliverBackEventToJs("button", "cancel");
                 } else {
                     finishWithAnimation(-1, null);
                 }
@@ -1169,7 +1173,9 @@ public class OverlayDialogActivity extends Activity {
     private String resolveCancelAction(MenuNode node) {
         if (node != null && !TextUtils.isEmpty(node.onCancel)) {
             String a = node.onCancel.trim().toLowerCase(Locale.ROOT);
-            if ("back".equals(a) || "close".equals(a)) return a;
+            if ("back".equals(a) || "close".equals(a) || "intercept".equals(a) || "event".equals(a)) {
+                return "event".equals(a) ? "intercept" : a;
+            }
         }
         // Inside an interactive step or sub-level, default to going back one level
         if (mEditingNode != null || mTreeStack.size() > 1) return "back";
@@ -2122,13 +2128,17 @@ public class OverlayDialogActivity extends Activity {
     }
 
     private void deliverBackEventToJs(String source) {
+        deliverBackEventToJs(source, "back");
+    }
+
+    private void deliverBackEventToJs(String source, String actionName) {
         if (mDelivered) return;
         try {
             JSONObject obj = new JSONObject();
-            obj.put("action", "back");
+            obj.put("action", actionName);
             obj.put("source", source == null ? "unknown" : source);
-            obj.put("value", "__back__");
-            obj.put("type", "back");
+            obj.put("value", "cancel".equals(actionName) ? "cancel" : "__back__");
+            obj.put("type", actionName);
             String curTitle = mEditingNode != null
                     ? (mEditingNode.title == null ? "" : mEditingNode.title)
                     : (mTreeStack.isEmpty() ? "" : mTreeStack.get(mTreeStack.size() - 1).title);
@@ -2380,6 +2390,10 @@ public class OverlayDialogActivity extends Activity {
         if (!mCancelable) return;
         if (mEditingNode != null || mTreeStack.size() > 1) {
             popTreeLevel("system");
+            return;
+        }
+        if (mKeepOpen && !mTreeStack.isEmpty() && "intercept".equals(resolveCancelAction(mTreeStack.get(0).meta))) {
+            deliverBackEventToJs("system", "cancel");
             return;
         }
         finishWithAnimation(-1);
