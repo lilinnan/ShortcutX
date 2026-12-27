@@ -460,8 +460,8 @@ public class OverlayDialogActivity extends Activity {
         mCard.setBackground(UiKit.glassSurface(this,
                 mLight ? 0xF5FFFFFF : 0xF21B1D21,
                 mLight ? 0xEEF4F5F7 : 0xF2141619,
-                ThemeManager.cardStroke(mLight), 18));
-        UiKit.applyRoundedOutline(mCard, UiKit.dp(this, 18));
+                ThemeManager.cardStroke(mLight), 22));
+        UiKit.applyRoundedOutline(mCard, UiKit.dp(this, 22));
         mCard.setClickable(true);
 
         if (MODE_TREE_MENU.equals(mode)) {
@@ -710,22 +710,23 @@ public class OverlayDialogActivity extends Activity {
         }
 
         mCard.addView(body);
-        mCard.addView(fullDivider());
-        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        LinearLayout footer = makePillFooter();
+        TextView okBtn = makePillAction("确定", true, false);
         okBtn.setOnClickListener(v -> finishWithAnimation(1));
-        mCard.addView(okBtn);
+        footer.addView(okBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 44)));
+        mCard.addView(footer);
     }
 
     private void buildTextViewContent(String title, final String text) {
         TextView t = new TextView(this);
         t.setText(TextUtils.isEmpty(title) ? "内容" : title);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setTextColor(ThemeManager.textPrimary(mLight));
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 16), UiKit.dp(this, 20), UiKit.dp(this, 12));
+        t.setGravity(Gravity.START);
+        t.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 10));
         mCard.addView(t);
-        mCard.addView(fullDivider());
 
         ScrollView scroll = new ScrollView(this);
         TextView body = new TextView(this);
@@ -735,17 +736,15 @@ public class OverlayDialogActivity extends Activity {
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         body.setTextColor(ThemeManager.textPrimary(mLight));
         body.setLineSpacing(UiKit.dp(this, 3), 1f);
-        body.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 14), UiKit.dp(this, 18), UiKit.dp(this, 14));
+        body.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 6), UiKit.dp(this, 20), UiKit.dp(this, 10));
         scroll.addView(body);
         int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.48f);
         mCard.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 (text != null && text.length() > 260) ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        mCard.addView(fullDivider());
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView copyBtn = makeModalAction("复制", ThemeManager.textSecondary(mLight), false);
+        LinearLayout btnRow = makePillFooter();
+        TextView copyBtn = makePillAction("复制", false, false);
         copyBtn.setOnClickListener(v -> {
             try {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -754,11 +753,12 @@ public class OverlayDialogActivity extends Activity {
             } catch (Throwable ignored) {
             }
         });
-        btnRow.addView(copyBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        btnRow.addView(verticalDivider());
-        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+        cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+        btnRow.addView(copyBtn, cLp);
+        TextView okBtn = makePillAction("确定", true, false);
         okBtn.setOnClickListener(v -> finishWithAnimation(1));
-        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
         mCard.addView(btnRow);
     }
 
@@ -824,16 +824,15 @@ public class OverlayDialogActivity extends Activity {
         }
 
         mCard.addView(wrap);
-        mCard.addView(fullDivider());
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+        LinearLayout btnRow = makePillFooter();
+        TextView cancelBtn = makePillAction("取消", false, false);
         cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
-        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        btnRow.addView(verticalDivider());
-        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+        cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+        btnRow.addView(cancelBtn, cLp);
+        TextView okBtn = makePillAction("确定", true, false);
         okBtn.setOnClickListener(v -> finishWithAnimation(1));
-        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
         mCard.addView(btnRow);
     }
 
@@ -871,16 +870,15 @@ public class OverlayDialogActivity extends Activity {
         body.addView(timerTv);
         mCard.addView(body);
 
-        mCard.addView(fullDivider());
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView cancelBtn = makeModalAction("取消", ThemeManager.DANGER, false);
+        LinearLayout btnRow = makePillFooter();
+        TextView cancelBtn = makePillAction("取消", false, false);
         cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
-        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        btnRow.addView(verticalDivider());
-        TextView goBtn = makeModalAction("立即执行", ThemeManager.accent(mLight), true);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+        cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+        btnRow.addView(cancelBtn, cLp);
+        TextView goBtn = makePillAction("立即执行", true, false);
         goBtn.setOnClickListener(v -> finishWithAnimation(1));
-        btnRow.addView(goBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(goBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
         mCard.addView(btnRow);
 
         mCountdownTick = new Runnable() {
@@ -1015,14 +1013,13 @@ public class OverlayDialogActivity extends Activity {
         mCard.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, fields.size() > 4 ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        mCard.addView(fullDivider());
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+        LinearLayout btnRow = makePillFooter();
+        TextView cancelBtn = makePillAction("取消", false, false);
         cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
-        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        btnRow.addView(verticalDivider());
-        TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+        cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+        btnRow.addView(cancelBtn, cLp);
+        TextView okBtn = makePillAction("确定", true, false);
         okBtn.setOnClickListener(v -> {
             JSONObject out = new JSONObject();
             for (int i = 0; i < keys.size(); i++) {
@@ -1031,7 +1028,7 @@ public class OverlayDialogActivity extends Activity {
             }
             finishWithAnimation(1, out.toString());
         });
-        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
         mCard.addView(btnRow);
     }
 
