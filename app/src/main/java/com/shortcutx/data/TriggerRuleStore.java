@@ -23,6 +23,8 @@ import java.util.Map;
 public final class TriggerRuleStore {
 
     public static final String SPECIAL_MULTI_MENU = "shortcutx_multi_menu";
+    public static final String SPECIAL_SYSTEM_DEFAULT = "__system_default__";
+    public static final String LOCKSCREEN_SYS_DEFAULT_PREFIX = "shortcutx_lock_sys_";
     private static final String PREF = "shortcutx_rules";
 
     public static class Rule {

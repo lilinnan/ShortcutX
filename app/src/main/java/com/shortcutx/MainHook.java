@@ -146,6 +146,24 @@ public class MainHook implements IXposedHookLoadPackage {
             return;
         }
 
+        // If configured to fall back to system default on lockscreen, do not block the original action.
+        if (context != null && action != null && !action.isEmpty()) {
+            try {
+                android.app.KeyguardManager km = (android.app.KeyguardManager)
+                        context.getSystemService(Context.KEYGUARD_SERVICE);
+                if (km != null && km.isKeyguardLocked()) {
+                    String lockSys = Settings.System.getString(
+                            context.getContentResolver(),
+                            "shortcutx_lock_sys_" + action);
+                    if ("1".equals(lockSys)) {
+                        XposedBridge.log(TAG + "Lockscreen system default pass-through: action=" + action);
+                        return;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
         // Intercept and block original MIUI action.
         param.setResult(true);
 

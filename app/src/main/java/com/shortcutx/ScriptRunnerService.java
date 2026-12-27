@@ -101,6 +101,10 @@ public class ScriptRunnerService extends Service {
 
         if (isScreenLocked && !rule.allowOnLockscreen) {
             String lsId = rule.lockscreenScriptId == null ? "" : rule.lockscreenScriptId.trim();
+            if (TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT.equals(lsId)) {
+                ScriptStore.appendLog(this, "锁屏走系统默认逻辑: " + triggerAction);
+                return;
+            }
             if (!lsId.isEmpty() && !TriggerRuleStore.SPECIAL_MULTI_MENU.equals(lsId)) {
                 ScriptStore.appendLog(this, "锁屏触发 [" + triggerAction + "] -> " + lsId);
                 ScriptEngine.executeSync(this, triggerAction, lsId, true, passedFg,

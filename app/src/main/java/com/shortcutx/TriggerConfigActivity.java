@@ -233,6 +233,13 @@ public class TriggerConfigActivity extends Activity {
         return null;
     }
 
+    private void syncLockscreenSystemDefault(TriggerRuleStore.Rule rule) {
+        boolean useSys = !rule.allowOnLockscreen
+                && TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT.equals(rule.lockscreenScriptId);
+        mApi.putSetting("system", TriggerRuleStore.LOCKSCREEN_SYS_DEFAULT_PREFIX + mAction,
+                useSys ? "1" : null);
+    }
+
     private void syncModeFromBinding() {
         String bound = getCurrentBinding();
         if (TriggerRuleStore.SPECIAL_MULTI_MENU.equals(bound)) {
@@ -346,6 +353,7 @@ public class TriggerConfigActivity extends Activity {
         lockRow.setOnClickListener(v -> {
             rule.allowOnLockscreen = !rule.allowOnLockscreen;
             TriggerRuleStore.save(this, mAction, rule);
+            syncLockscreenSystemDefault(rule);
             renderAll();
         });
         lockGroup.addView(lockRow);
@@ -353,7 +361,10 @@ public class TriggerConfigActivity extends Activity {
             lockGroup.addView(UiKit.makeInsetDivider(this, mLight));
             String lsName = "什么都不处理";
             int lsColor = ThemeManager.textMuted(mLight);
-            if (!TextUtils.isEmpty(rule.lockscreenScriptId)
+            if (TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT.equals(rule.lockscreenScriptId)) {
+                lsName = "系统默认逻辑";
+                lsColor = ThemeManager.accent(mLight);
+            } else if (!TextUtils.isEmpty(rule.lockscreenScriptId)
                     && !TriggerRuleStore.SPECIAL_MULTI_MENU.equals(rule.lockscreenScriptId)) {
                 ScriptItem lsItem = ScriptStore.findById(this, rule.lockscreenScriptId);
                 if (lsItem != null) {
@@ -369,14 +380,21 @@ public class TriggerConfigActivity extends Activity {
             );
             lsRow.setOnClickListener(v -> {
                 List<ScriptItem> lsScripts = ScriptStore.getAll(this);
-                String[] opts = new String[lsScripts.size() + 1];
+                String[] opts = new String[lsScripts.size() + 2];
                 opts[0] = "什么都不处理";
+                opts[1] = "系统默认逻辑";
                 for (int i = 0; i < lsScripts.size(); i++) {
-                    opts[i + 1] = lsScripts.get(i).name;
+                    opts[i + 2] = lsScripts.get(i).name;
                 }
                 GlassDialog.showMenu(this, "锁屏后执行（不支持快捷菜单）", opts, which -> {
-                    rule.lockscreenScriptId = (which == 0) ? "" : lsScripts.get(which - 1).id;
+                    if (which == 0) rule.lockscreenScriptId = "";
+                    else if (which == 1) rule.lockscreenScriptId = TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT;
+                    else rule.lockscreenScriptId = lsScripts.get(which - 2).id;
                     TriggerRuleStore.save(this, mAction, rule);
+                    syncLockscreenSystemDefault(rule);
+                    if (which == 1) {
+                        Toast.makeText(this, "已设为系统默认（Hook 生效需重启手机）", Toast.LENGTH_SHORT).show();
+                    }
                     renderAll();
                 });
             });
