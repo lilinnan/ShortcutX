@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
     private int mCurrentTab = 0;
     private Boolean mRootGranted = null;
     private String mPendingFridaOwnerScriptId = null;
+    private Runnable mFridaDialogRefresher = null;
 
     private AuroraBackgroundView mAurora;
     private BlurView mHeaderBlur;
@@ -265,6 +266,9 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshCurrentTab();
+        if (mFridaDialogRefresher != null) {
+            mFridaDialogRefresher.run();
+        }
     }
 
     private void switchTab(int index) {
@@ -667,6 +671,7 @@ public class MainActivity extends Activity {
 
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
+        final java.util.List<Runnable> badgeUpdaters = new java.util.ArrayList<>();
 
         if (apps.length() == 0) {
             TextView empty = new TextView(this);
@@ -738,30 +743,50 @@ public class MainActivity extends Activity {
                     badge.setOrientation(LinearLayout.HORIZONTAL);
                     badge.setGravity(Gravity.CENTER_VERTICAL);
                     badge.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 3), UiKit.dp(this, 8), UiKit.dp(this, 3));
-                    int dotColor = alive ? ThemeManager.accent(light) : ThemeManager.textMuted(light);
-                    int badgeBg = alive
-                            ? (light ? 0x1607C160 : 0x2407C160)
-                            : (light ? 0x10000000 : 0x1AFFFFFF);
-                    android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                    final android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
                     bg.setCornerRadius(UiKit.dp(this, 999));
-                    bg.setColor(badgeBg);
                     badge.setBackground(bg);
 
                     View dot = new View(this);
-                    android.graphics.drawable.GradientDrawable dotBg = new android.graphics.drawable.GradientDrawable();
+                    final android.graphics.drawable.GradientDrawable dotBg = new android.graphics.drawable.GradientDrawable();
                     dotBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                    dotBg.setColor(dotColor);
                     dot.setBackground(dotBg);
                     LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                             UiKit.dp(this, 6), UiKit.dp(this, 6));
                     dlp.setMargins(0, 0, UiKit.dp(this, 5), 0);
                     badge.addView(dot, dlp);
 
-                    TextView st = new TextView(this);
-                    st.setText(alive ? "运行中" : "未运行");
+                    final TextView st = new TextView(this);
                     st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                    st.setTextColor(dotColor);
                     badge.addView(st);
+
+                    final Runnable applyBadge = () -> {
+                        boolean isLive = isFridaAlive(pkg);
+                        int dotColor = isLive ? ThemeManager.accent(light) : ThemeManager.textMuted(light);
+                        int badgeBg = isLive
+                                ? (light ? 0x1607C160 : 0x2407C160)
+                                : (light ? 0x10000000 : 0x1AFFFFFF);
+                        bg.setColor(badgeBg);
+                        dotBg.setColor(dotColor);
+                        st.setText(isLive ? "运行中" : "未运行");
+                        st.setTextColor(dotColor);
+                    };
+                    applyBadge.run();
+
+                    badgeUpdaters.add(() -> {
+                        final boolean isLive = FridaHub.isAliveChecked(this, pkg);
+                        runOnUiThread(() -> {
+                            if (!dialog.isShowing()) return;
+                            int dotColor = isLive ? ThemeManager.accent(light) : ThemeManager.textMuted(light);
+                            int badgeBg = isLive
+                                    ? (light ? 0x1607C160 : 0x2407C160)
+                                    : (light ? 0x10000000 : 0x1AFFFFFF);
+                            bg.setColor(badgeBg);
+                            dotBg.setColor(dotColor);
+                            st.setText(isLive ? "运行中" : "未运行");
+                            st.setTextColor(dotColor);
+                        });
+                    });
 
                     LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -826,7 +851,19 @@ public class MainActivity extends Activity {
         if (w != null) {
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
+        final Runnable refresher = () -> {
+            if (!badgeUpdaters.isEmpty()) {
+                Executors.newSingleThreadExecutor().execute(() -> {
+                    for (Runnable u : badgeUpdaters) u.run();
+                });
+            }
+        };
+        mFridaDialogRefresher = refresher;
+        dialog.setOnDismissListener(d -> {
+            if (mFridaDialogRefresher == refresher) mFridaDialogRefresher = null;
+        });
         dialog.show();
+        refresher.run();
     }
 
     public void editFridaExtensionScript(final String ownerScriptId, final String pkg) {
