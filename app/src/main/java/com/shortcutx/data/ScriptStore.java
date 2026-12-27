@@ -1,4 +1,6 @@
-package com.shortcutx;
+package com.shortcutx.data;
+
+import com.shortcutx.ScriptApi;
 
 import android.content.Context;
 import android.content.SharedPreferences;

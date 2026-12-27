@@ -1,4 +1,4 @@
-package com.shortcutx;
+package com.shortcutx.ui;
 
 import android.os.Bundle;
 

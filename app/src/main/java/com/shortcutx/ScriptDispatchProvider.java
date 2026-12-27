@@ -1,5 +1,7 @@
 package com.shortcutx;
 
+import com.shortcutx.data.ScriptStore;
+
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Intent;

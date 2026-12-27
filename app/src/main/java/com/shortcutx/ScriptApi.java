@@ -1,5 +1,9 @@
 package com.shortcutx;
 
+import com.shortcutx.data.ScriptItem;
+import com.shortcutx.data.ScriptStore;
+import com.shortcutx.data.AiConfigStore;
+
 import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationChannel;

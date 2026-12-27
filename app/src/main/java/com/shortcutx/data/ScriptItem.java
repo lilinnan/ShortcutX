@@ -1,4 +1,4 @@
-package com.shortcutx;
+package com.shortcutx.data;
 
 public class ScriptItem {
     public String id;

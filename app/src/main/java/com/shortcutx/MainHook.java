@@ -1,5 +1,7 @@
 package com.shortcutx;
 
+import com.shortcutx.data.ShortcutTriggers;
+
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;

@@ -1,4 +1,4 @@
-package com.shortcutx;
+package com.shortcutx.data;
 
 import android.content.Context;
 import android.content.SharedPreferences;

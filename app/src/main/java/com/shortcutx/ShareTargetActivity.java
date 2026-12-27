@@ -1,7 +1,11 @@
 package com.shortcutx;
 
+import com.shortcutx.data.ScriptItem;
+import com.shortcutx.data.ScriptStore;
+import com.shortcutx.ui.GlassDialog;
+
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
@@ -77,14 +81,7 @@ public class ShareTargetActivity extends Activity {
         }
         final String sharedText = text;
 
-        final AlertDialog loading = new AlertDialog.Builder(this)
-                .setMessage("正在读取分享内容…")
-                .setCancelable(false)
-                .create();
-        try {
-            loading.show();
-        } catch (Throwable ignored) {
-        }
+        final Dialog loading = GlassDialog.showLoading(this, "正在读取分享内容...");
 
         EXECUTOR.execute(() -> {
             final ArrayList<String> copied = new ArrayList<>();
@@ -135,33 +132,21 @@ public class ShareTargetActivity extends Activity {
     private void showScriptChooser(final String sharedText, final ArrayList<String> files, final String mime) {
         final List<ScriptItem> scripts = ScriptStore.getAll(this);
         if (scripts.isEmpty()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("没有可用的脚本")
-                    .setMessage("请先在 ShortcutX 中创建一个脚本，再通过分享面板触发。")
-                    .setPositiveButton("去创建", (d, w) -> {
+            GlassDialog.showConfirm(this, "暂无可用脚本", "请先在 ShortcutX 中创建脚本。", "去创建", false,
+                    () -> {
                         startActivity(new Intent(this, MainActivity.class));
                         finish();
-                    })
-                    .setNegativeButton("取消", (d, w) -> finish())
-                    .setOnCancelListener(d -> finish())
-                    .show();
+                    },
+                    this::finish);
             return;
         }
         String[] names = new String[scripts.size()];
         for (int i = 0; i < scripts.size(); i++) {
-            ScriptItem s = scripts.get(i);
-            names[i] = (s.description == null || s.description.isEmpty())
-                    ? s.name : s.name + " — " + s.description;
+            names[i] = scripts.get(i).name;
         }
-        new AlertDialog.Builder(this)
-                .setTitle("选择要运行的脚本（分享内容）")
-                .setItems(names, (d, which) -> {
-                    ScriptItem chosen = scripts.get(which);
-                    launchScript(chosen, sharedText, files, mime);
-                })
-                .setNegativeButton("取消", (d, w) -> finish())
-                .setOnCancelListener(d -> finish())
-                .show();
+        GlassDialog.showMenu(this, "选择脚本", names,
+                which -> launchScript(scripts.get(which), sharedText, files, mime),
+                this::finish);
     }
 
     private void launchScript(ScriptItem script, String sharedText, ArrayList<String> files, String mime) {

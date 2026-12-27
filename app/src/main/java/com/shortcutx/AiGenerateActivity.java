@@ -7,12 +7,9 @@ import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,8 +21,8 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
-import android.view.animation.OvershootInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -33,19 +30,25 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shortcutx.data.AiConfigStore;
+import com.shortcutx.data.ScriptItem;
+import com.shortcutx.data.ScriptStore;
+import com.shortcutx.ui.JsEditorLanguage;
+import com.shortcutx.ui.ThemeManager;
+import com.shortcutx.ui.UiKit;
+
 import java.util.concurrent.Executors;
 
 /**
- * Sleek translucent Liquid Glass AI Script Generator modal with:
- * - Styled glass prompt input & quick suggestion chips
- * - Animated rotating aurora glow ring + pulsing sparkle while generating
- * - Cycling status phrases & live elapsed timer
+ * Calm WeChat × Liquid Glass AI script generation & editing modal.
+ * Adapts to light/dark theme, uses flat pressed darkening and a refined WeChat Green progress arc.
  */
 public class AiGenerateActivity extends Activity {
 
     public static final String EXTRA_EXISTING_CODE = "existing_code";
     public static final String EXTRA_RESULT_CODE = "result_code";
 
+    private boolean mLight;
     private FrameLayout mRoot;
     private LinearLayout mCard;
     private LinearLayout mInputSection;
@@ -53,7 +56,7 @@ public class AiGenerateActivity extends Activity {
     private EditText mPromptInput;
     private TextView mStatusLabel;
     private TextView mTimerLabel;
-    private AiOrbView mOrbView;
+    private CleanSpinnerView mSpinnerView;
 
     private String mExistingCode = null;
     private boolean mEditMode = false;
@@ -65,11 +68,10 @@ public class AiGenerateActivity extends Activity {
     private ScriptApi mApi;
 
     private static final String[] STATUS_STEPS = {
-            "正在理解你的需求...",
-            "正在匹配 ShortcutX 120+ API...",
-            "正在编写 function main(ctx)...",
-            "正在检查 Rhino ES6 兼容性...",
-            "马上就好..."
+            "正在理解需求...",
+            "正在匹配接口...",
+            "正在生成脚本...",
+            "即将完成..."
     };
 
     private final Runnable mTimerRunnable = new Runnable() {
@@ -78,7 +80,7 @@ public class AiGenerateActivity extends Activity {
             if (!mGenerating) return;
             long elapsed = System.currentTimeMillis() - mStartTime;
             mTimerLabel.setText(String.format("%.1fs", elapsed / 1000.0));
-            int idx = (int) Math.min(STATUS_STEPS.length - 1, elapsed / 1800);
+            int idx = (int) Math.min(STATUS_STEPS.length - 1, elapsed / 2200);
             mStatusLabel.setText(STATUS_STEPS[idx]);
             mHandler.postDelayed(this, 100);
         }
@@ -89,6 +91,7 @@ public class AiGenerateActivity extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         overridePendingTransition(0, 0);
+        mLight = ThemeManager.isLight(this);
         mApi = new ScriptApi(this);
         mExistingCode = getIntent().getStringExtra(EXTRA_EXISTING_CODE);
         mEditMode = mExistingCode != null && !mExistingCode.trim().isEmpty();
@@ -121,96 +124,83 @@ public class AiGenerateActivity extends Activity {
 
         mCard = new LinearLayout(this);
         mCard.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable cardBg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xF0151C32, 0xF00B1020}
-        );
-        cardBg.setCornerRadius(dp(26));
-        cardBg.setStroke(dp(1), 0x77A78BFA);
-        mCard.setBackground(cardBg);
-        mCard.setPadding(dp(20), dp(18), dp(20), dp(18));
+        mCard.setBackground(UiKit.glassSurface(this,
+                mLight ? 0xF5FFFFFF : 0xF21B1D21,
+                mLight ? 0xEEF4F5F7 : 0xF2141619,
+                ThemeManager.cardStroke(mLight), 20));
+        mCard.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 18), UiKit.dp(this, 18), UiKit.dp(this, 16));
         mCard.setClickable(true);
 
-        // Header row
+        // Header
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText(mEditMode ? "✦ AI 调整脚本" : "✦ AI 脚本工作室");
-        title.setTextColor(0xFFF8FAFC);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        title.setText(mEditMode ? "AI 调整脚本" : "AI 生成脚本");
+        title.setTextColor(ThemeManager.textPrimary(mLight));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView modelBadge = new TextView(this);
-        modelBadge.setText(AiConfigStore.getModel(this));
-        modelBadge.setTextColor(0xFFC4B5FD);
-        modelBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        modelBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        modelBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
-        modelBadge.setBackground(pillBg(0x338B5CF6, 0x77A78BFA));
-        header.addView(modelBadge);
+        TextView modelText = new TextView(this);
+        modelText.setText(AiConfigStore.getModel(this));
+        modelText.setTextColor(ThemeManager.textMuted(mLight));
+        modelText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        modelText.setTypeface(Typeface.MONOSPACE);
+        header.addView(modelText);
         mCard.addView(header);
 
-        // ===== INPUT SECTION =====
+        // Input section
         mInputSection = new LinearLayout(this);
         mInputSection.setOrientation(LinearLayout.VERTICAL);
-        mInputSection.setPadding(0, dp(12), 0, 0);
+        mInputSection.setPadding(0, UiKit.dp(this, 14), 0, 0);
 
         mPromptInput = new EditText(this);
-        mPromptInput.setHint(mEditMode
-                ? "告诉 AI 你想怎么修改当前脚本...\n例如：加上 try/catch 异常提示，执行前先震动 30ms"
-                : "描述你想要的功能...\n例如：锁屏双击切下一首并震动，亮屏时弹出常用快捷菜单");
-        mPromptInput.setHintTextColor(0x7794A3B8);
-        mPromptInput.setTextColor(0xFFF8FAFC);
+        mPromptInput.setHint(mEditMode ? "描述修改要求" : "描述需要实现的功能");
+        mPromptInput.setHintTextColor(ThemeManager.textMuted(mLight));
+        mPromptInput.setTextColor(ThemeManager.textPrimary(mLight));
         mPromptInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         mPromptInput.setMinLines(4);
         mPromptInput.setMaxLines(8);
         mPromptInput.setGravity(Gravity.TOP | Gravity.START);
-        mPromptInput.setPadding(dp(14), dp(12), dp(14), dp(12));
-        GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setColor(0x33FFFFFF);
-        inputBg.setCornerRadius(dp(16));
-        inputBg.setStroke(dp(1), 0x44A78BFA);
-        mPromptInput.setBackground(inputBg);
+        mPromptInput.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+        mPromptInput.setBackground(UiKit.glassSurface(this,
+                mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
+                mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
+                ThemeManager.divider(mLight), 12));
         mInputSection.addView(mPromptInput, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Quick suggestion chips
-        TextView chipHint = new TextView(this);
-        chipHint.setText("快捷灵感");
-        chipHint.setTextColor(0x99CBD5E1);
-        chipHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        chipHint.setPadding(dp(2), dp(10), 0, dp(6));
-        mInputSection.addView(chipHint);
-
+        // Suggestion chips
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(0, UiKit.dp(this, 10), 0, 0);
+
         String[][] ideas = mEditMode ? new String[][]{
-                {"加错误处理", "给关键操作加上 try/catch，出错时记录日志并弹出 Toast 提示"},
-                {"加震动提示", "在脚本开始时震动 30ms，结束时弹出 Toast 提示结果"},
-                {"锁屏跳过", "如果 ctx.isScreenLocked 为 true，提示已锁屏并直接 return"},
-                {"重构拆分", "把逻辑拆分成清晰的辅助函数，保持功能不变并补全注释"}
+                {"加异常捕获", "给关键操作加上 try/catch，出错时记录日志并弹出 Toast"},
+                {"加震动反馈", "脚本开始时震动 30ms，结束时弹出 Toast"},
+                {"锁屏跳过", "若 ctx.isScreenLocked 为 true 则直接返回"},
+                {"整理代码", "拆分为清晰的辅助函数并补全简短注释"}
         } : new String[][]{
-                {"快捷菜单", "弹出快捷菜单，包含：切换手电筒、截图发钱迹AI、支付宝扫一扫、媒体播放/暂停"},
-                {"锁屏切歌", "如果锁屏就震动30ms并切下一首，亮屏就播放或暂停媒体"},
-                {"AI 识屏问答", "截取当前屏幕，调用 openAiChat 总结屏幕内容并用 alert 弹出显示"},
-                {"清理链接", "读取剪贴板，去掉 URL 问号后面的追踪参数并写回剪贴板，弹出 Toast"},
-                {"播报时间电量", "获取当前时间和电量百分比，用中文语音播报出来并弹出 Toast"}
+                {"快捷菜单", "弹出快捷菜单：手电筒、截图发钱迹、支付宝扫一扫、播放暂停"},
+                {"锁屏切歌", "锁屏时震动 30ms 并切下一首，亮屏时播放/暂停"},
+                {"总结屏幕", "截取当前屏幕并调用 openAiChat 总结要点，用 alert 显示"},
+                {"清理链接", "清理剪贴板 URL 的追踪参数并写回剪贴板"},
+                {"播报时间电量", "获取当前时间与电量并语音播报"}
         };
         for (final String[] idea : ideas) {
             TextView chip = new TextView(this);
             chip.setText(idea[0]);
-            chip.setTextColor(0xFFE2E8F0);
+            chip.setTextColor(ThemeManager.textSecondary(mLight));
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            chip.setPadding(dp(12), dp(6), dp(12), dp(6));
-            chip.setBackground(pillBg(0x22FFFFFF, 0x44FFFFFF));
+            chip.setPadding(UiKit.dp(this, 11), UiKit.dp(this, 6), UiKit.dp(this, 11), UiKit.dp(this, 6));
+            UiKit.applyPressEffect(chip, UiKit.pill(this, ThemeManager.subtleFill(mLight), 0), mLight, 999);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 0, dp(7), 0);
+            lp.setMargins(0, 0, UiKit.dp(this, 6), 0);
             chip.setLayoutParams(lp);
             chip.setOnClickListener(v -> {
                 mPromptInput.setText(idea[1]);
@@ -221,65 +211,47 @@ public class AiGenerateActivity extends Activity {
         chipScroll.addView(chipRow);
         mInputSection.addView(chipScroll);
 
-        // Action buttons
+        // Action row
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRow.setPadding(0, dp(16), 0, 0);
+        btnRow.setPadding(0, UiKit.dp(this, 16), 0, 0);
 
-        TextView cancelBtn = new TextView(this);
-        cancelBtn.setText("取消");
-        cancelBtn.setTextColor(0xFFE2E8F0);
-        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        cancelBtn.setGravity(Gravity.CENTER);
-        cancelBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
-        cancelBtn.setBackground(pillBg(0x22FFFFFF, 0x44FFFFFF));
+        TextView cancelBtn = UiKit.makeActionPill(this, "取消",
+                ThemeManager.textPrimary(mLight), ThemeManager.subtleFill(mLight), 0);
         cancelBtn.setOnClickListener(v -> dismissAnimated());
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cLp.setMargins(0, 0, dp(8), 0);
+        cLp.setMargins(0, 0, UiKit.dp(this, 8), 0);
         btnRow.addView(cancelBtn, cLp);
 
-        TextView genBtn = new TextView(this);
-        genBtn.setText("✦ 开始生成");
-        genBtn.setTextColor(0xFFFFFFFF);
-        genBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        genBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        genBtn.setGravity(Gravity.CENTER);
-        genBtn.setPadding(dp(12), dp(11), dp(12), dp(11));
-        GradientDrawable genBg = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xFF6366F1, 0xFFA855F7, 0xFFEC4899}
-        );
-        genBg.setCornerRadius(dp(999));
-        genBtn.setBackground(genBg);
+        TextView genBtn = UiKit.makeActionPill(this, mEditMode ? "开始调整" : "生成脚本",
+                0xFFFFFFFF, ThemeManager.WECHAT_GREEN, 0);
         genBtn.setOnClickListener(v -> startGeneration());
-        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.8f);
-        btnRow.addView(genBtn, gLp);
+        btnRow.addView(genBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
 
         mInputSection.addView(btnRow);
         mCard.addView(mInputSection);
 
-        // ===== LOADING ANIMATION SECTION =====
+        // Loading section
         mLoadingSection = new LinearLayout(this);
         mLoadingSection.setOrientation(LinearLayout.VERTICAL);
         mLoadingSection.setGravity(Gravity.CENTER_HORIZONTAL);
-        mLoadingSection.setPadding(0, dp(22), 0, dp(12));
+        mLoadingSection.setPadding(0, UiKit.dp(this, 26), 0, UiKit.dp(this, 18));
         mLoadingSection.setVisibility(View.GONE);
 
-        mOrbView = new AiOrbView(this);
-        mLoadingSection.addView(mOrbView, new LinearLayout.LayoutParams(dp(108), dp(108)));
+        mSpinnerView = new CleanSpinnerView(this, mLight);
+        mLoadingSection.addView(mSpinnerView, new LinearLayout.LayoutParams(UiKit.dp(this, 44), UiKit.dp(this, 44)));
 
         mStatusLabel = new TextView(this);
         mStatusLabel.setText(STATUS_STEPS[0]);
-        mStatusLabel.setTextColor(0xFFF8FAFC);
+        mStatusLabel.setTextColor(ThemeManager.textPrimary(mLight));
         mStatusLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        mStatusLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        mStatusLabel.setPadding(0, dp(18), 0, dp(4));
+        mStatusLabel.setPadding(0, UiKit.dp(this, 16), 0, UiKit.dp(this, 4));
         mLoadingSection.addView(mStatusLabel);
 
         mTimerLabel = new TextView(this);
         mTimerLabel.setText("0.0s");
-        mTimerLabel.setTextColor(0xFFA78BFA);
-        mTimerLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        mTimerLabel.setTextColor(ThemeManager.textMuted(mLight));
+        mTimerLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         mTimerLabel.setTypeface(Typeface.MONOSPACE);
         mLoadingSection.addView(mTimerLabel);
 
@@ -288,7 +260,7 @@ public class AiGenerateActivity extends Activity {
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardLp.gravity = Gravity.CENTER;
-        cardLp.setMargins(dp(20), dp(24), dp(20), dp(24));
+        cardLp.setMargins(UiKit.dp(this, 22), UiKit.dp(this, 24), UiKit.dp(this, 22), UiKit.dp(this, 24));
         mRoot.addView(mCard, cardLp);
 
         setContentView(mRoot);
@@ -298,23 +270,22 @@ public class AiGenerateActivity extends Activity {
     private void startGeneration() {
         String req = mPromptInput.getText().toString().trim();
         if (req.isEmpty()) {
-            Toast.makeText(this, "请先描述你想生成的脚本功能", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "请先输入需求", Toast.LENGTH_SHORT).show();
             return;
         }
         mGenerating = true;
         mStartTime = System.currentTimeMillis();
 
-        // Hide keyboard & crossfade into the glowing aurora AI orb animation
         android.view.inputmethod.InputMethodManager imm =
                 (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(mPromptInput.getWindowToken(), 0);
 
-        mInputSection.animate().alpha(0f).setDuration(180).withEndAction(() -> {
+        mInputSection.animate().alpha(0f).setDuration(150).withEndAction(() -> {
             mInputSection.setVisibility(View.GONE);
             mLoadingSection.setAlpha(0f);
             mLoadingSection.setVisibility(View.VISIBLE);
-            mLoadingSection.animate().alpha(1f).setDuration(240).start();
-            mOrbView.start();
+            mLoadingSection.animate().alpha(1f).setDuration(180).start();
+            mSpinnerView.start();
         }).start();
 
         mHandler.post(mTimerRunnable);
@@ -342,12 +313,11 @@ public class AiGenerateActivity extends Activity {
             runOnUiThread(() -> {
                 mGenerating = false;
                 mHandler.removeCallbacks(mTimerRunnable);
-                if (mOrbView != null) mOrbView.stop();
+                if (mSpinnerView != null) mSpinnerView.stop();
 
                 if (raw == null || raw.trim().isEmpty() || raw.startsWith("请先")
                         || raw.startsWith(ScriptApi.AI_ERROR_PREFIX)) {
-                    Toast.makeText(this, raw == null || raw.isEmpty() ? "AI 生成失败，请检查设置与网络" : raw, Toast.LENGTH_LONG).show();
-                    // Switch back to input so user can retry
+                    Toast.makeText(this, raw == null || raw.isEmpty() ? "生成失败，请检查配置" : raw, Toast.LENGTH_LONG).show();
                     mLoadingSection.setVisibility(View.GONE);
                     mInputSection.setVisibility(View.VISIBLE);
                     mInputSection.setAlpha(1f);
@@ -363,10 +333,10 @@ public class AiGenerateActivity extends Activity {
                     overridePendingTransition(0, 0);
                     return;
                 }
-                String[] meta = ScriptStore.parseHeaderMeta(code, "AI 生成脚本");
+                String[] meta = ScriptStore.parseHeaderMeta(code, "AI 脚本");
                 String id = ScriptStore.newGeneratedId();
                 ScriptStore.upsert(this, new ScriptItem(id, meta[0], meta[1], code, false));
-                Toast.makeText(this, "✦ 已生成: " + meta[0], Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "已生成 " + meta[0], Toast.LENGTH_SHORT).show();
 
                 Intent editor = new Intent(this, ScriptEditorActivity.class);
                 editor.putExtra(ScriptEditorActivity.EXTRA_SCRIPT_ID, id);
@@ -391,33 +361,32 @@ public class AiGenerateActivity extends Activity {
     private void playEnterAnimation() {
         mRoot.setBackgroundColor(0x00000000);
         mCard.setAlpha(0f);
-        mCard.setScaleX(0.90f);
-        mCard.setScaleY(0.90f);
-        mCard.setTranslationY(dp(20));
+        mCard.setScaleX(0.95f);
+        mCard.setScaleY(0.95f);
 
-        ValueAnimator dim = ValueAnimator.ofArgb(0x00000000, 0x99000000);
-        dim.setDuration(240);
+        ValueAnimator dim = ValueAnimator.ofArgb(0x00000000, 0x73000000);
+        dim.setDuration(200);
         dim.addUpdateListener(a -> mRoot.setBackgroundColor((int) a.getAnimatedValue()));
         dim.start();
 
         mCard.animate()
-                .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                .setDuration(280)
-                .setInterpolator(new OvershootInterpolator(1.05f))
+                .alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(200)
+                .setInterpolator(new DecelerateInterpolator())
                 .start();
     }
 
     private void dismissAnimated() {
         if (mClosing) return;
         mClosing = true;
-        ValueAnimator dim = ValueAnimator.ofArgb(0x99000000, 0x00000000);
-        dim.setDuration(180);
+        ValueAnimator dim = ValueAnimator.ofArgb(0x73000000, 0x00000000);
+        dim.setDuration(150);
         dim.addUpdateListener(a -> mRoot.setBackgroundColor((int) a.getAnimatedValue()));
         dim.start();
 
         mCard.animate()
-                .alpha(0f).scaleX(0.92f).scaleY(0.92f).translationY(dp(12))
-                .setDuration(180)
+                .alpha(0f).scaleX(0.96f).scaleY(0.96f)
+                .setDuration(150)
                 .setInterpolator(new AccelerateInterpolator())
                 .withEndAction(() -> {
                     finish();
@@ -434,114 +403,55 @@ public class AiGenerateActivity extends Activity {
     protected void onDestroy() {
         mGenerating = false;
         mHandler.removeCallbacks(mTimerRunnable);
-        if (mOrbView != null) mOrbView.stop();
+        if (mSpinnerView != null) mSpinnerView.stop();
         super.onDestroy();
     }
 
-    private GradientDrawable pillBg(int fill, int stroke) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(fill);
-        bg.setCornerRadius(dp(999));
-        bg.setStroke(dp(1), stroke);
-        return bg;
-    }
-
-    private int dp(int v) {
-        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
-    }
-
-    /**
-     * Custom glowing rotating aurora ring + pulsing 4-point sparkle star (`✦`).
-     */
-    private static final class AiOrbView extends View {
-        private final Paint mRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mStarPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path mStarPath = new Path();
+    /** Restrained WeChat-style thin rotating progress arc. */
+    private static final class CleanSpinnerView extends View {
+        private final Paint mTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF mRect = new RectF();
         private float mAngle = 0f;
-        private float mPulse = 0f;
-        private ValueAnimator mRotAnim;
-        private ValueAnimator mPulseAnim;
+        private ValueAnimator mAnim;
 
-        AiOrbView(Context context) {
-            super(context);
-            mRingPaint.setStyle(Paint.Style.STROKE);
-            mRingPaint.setStrokeCap(Paint.Cap.ROUND);
-            mRingPaint.setStrokeWidth(context.getResources().getDisplayMetrics().density * 5f);
+        CleanSpinnerView(Context ctx, boolean light) {
+            super(ctx);
+            float sw = ctx.getResources().getDisplayMetrics().density * 3f;
+            mTrackPaint.setStyle(Paint.Style.STROKE);
+            mTrackPaint.setStrokeWidth(sw);
+            mTrackPaint.setColor(light ? 0x1A000000 : 0x22FFFFFF);
 
-            mGlowPaint.setStyle(Paint.Style.FILL);
-            mStarPaint.setStyle(Paint.Style.FILL);
-            mStarPaint.setColor(0xFFF8FAFC);
+            mArcPaint.setStyle(Paint.Style.STROKE);
+            mArcPaint.setStrokeCap(Paint.Cap.ROUND);
+            mArcPaint.setStrokeWidth(sw);
+            mArcPaint.setColor(ThemeManager.WECHAT_GREEN);
         }
 
         void start() {
             stop();
-            mRotAnim = ValueAnimator.ofFloat(0f, 360f);
-            mRotAnim.setDuration(1400);
-            mRotAnim.setRepeatCount(ValueAnimator.INFINITE);
-            mRotAnim.setInterpolator(new LinearInterpolator());
-            mRotAnim.addUpdateListener(a -> {
+            mAnim = ValueAnimator.ofFloat(0f, 360f);
+            mAnim.setDuration(900);
+            mAnim.setRepeatCount(ValueAnimator.INFINITE);
+            mAnim.setInterpolator(new LinearInterpolator());
+            mAnim.addUpdateListener(a -> {
                 mAngle = (float) a.getAnimatedValue();
                 invalidate();
             });
-            mRotAnim.start();
-
-            mPulseAnim = ValueAnimator.ofFloat(0f, 1f);
-            mPulseAnim.setDuration(900);
-            mPulseAnim.setRepeatMode(ValueAnimator.REVERSE);
-            mPulseAnim.setRepeatCount(ValueAnimator.INFINITE);
-            mPulseAnim.addUpdateListener(a -> {
-                mPulse = (float) a.getAnimatedValue();
-                invalidate();
-            });
-            mPulseAnim.start();
+            mAnim.start();
         }
 
         void stop() {
-            if (mRotAnim != null) { mRotAnim.cancel(); mRotAnim = null; }
-            if (mPulseAnim != null) { mPulseAnim.cancel(); mPulseAnim = null; }
-        }
-
-        @Override
-        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-            super.onSizeChanged(w, h, oldw, oldh);
-            mRingPaint.setShader(new SweepGradient(
-                    w / 2f, h / 2f,
-                    new int[]{0xFF38BDF8, 0xFF6366F1, 0xFFA855F7, 0xFFEC4899, 0xFF38BDF8},
-                    null
-            ));
+            if (mAnim != null) { mAnim.cancel(); mAnim = null; }
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            float r = Math.min(cx, cy) - mRingPaint.getStrokeWidth() * 1.4f;
-
-            // Soft inner pulsing glow
-            mGlowPaint.setColor(Color.argb((int) (45 + 55 * mPulse), 139, 92, 246));
-            canvas.drawCircle(cx, cy, r * (0.72f + 0.14f * mPulse), mGlowPaint);
-
-            // Rotating aurora sweep ring
-            canvas.save();
-            canvas.rotate(mAngle, cx, cy);
-            mRect.set(cx - r, cy - r, cx + r, cy + r);
-            canvas.drawOval(mRect, mRingPaint);
-            canvas.restore();
-
-            // Pulsing 4-point sparkle star in center
-            float sr = r * (0.34f + 0.08f * mPulse);
-            float ir = sr * 0.28f;
-            mStarPath.reset();
-            mStarPath.moveTo(cx, cy - sr);
-            mStarPath.quadTo(cx + ir, cy - ir, cx + sr, cy);
-            mStarPath.quadTo(cx + ir, cy + ir, cx, cy + sr);
-            mStarPath.quadTo(cx - ir, cy + ir, cx - sr, cy);
-            mStarPath.quadTo(cx - ir, cy - ir, cx, cy - sr);
-            mStarPath.close();
-            canvas.drawPath(mStarPath, mStarPaint);
+            float pad = mArcPaint.getStrokeWidth();
+            mRect.set(pad, pad, getWidth() - pad, getHeight() - pad);
+            canvas.drawOval(mRect, mTrackPaint);
+            canvas.drawArc(mRect, mAngle, 95f, false, mArcPaint);
         }
     }
 }

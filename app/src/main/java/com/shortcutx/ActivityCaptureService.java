@@ -6,7 +6,9 @@ import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -16,25 +18,39 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.shortcutx.ui.ThemeManager;
+import com.shortcutx.ui.UiKit;
+
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Floating draggable glass pill that lets the user navigate to any app/Activity,
- * tap to capture its exact `package/Activity`, and return straight to ShortcutX
- * to bind a script to it.
+ * Floating draggable glass pill that captures the current foreground `package/Activity`
+ * and returns directly to TriggerConfigActivity (supporting both override & blacklist modes).
  */
 public class ActivityCaptureService extends Service {
 
     public static final String EXTRA_TRIGGER_ACTION = "trigger_action";
     public static final String EXTRA_CAPTURED_COMPONENT = "captured_component";
+    public static final String EXTRA_CAPTURE_MODE = "capture_mode";
+
+    public static final String MODE_OVERRIDE = "override";
+    public static final String MODE_BLACKLIST = "blacklist";
+
+    private static final Pattern COMP_PATTERN =
+            Pattern.compile("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+/[a-zA-Z0-9_.$]+)");
 
     private WindowManager mWm;
     private LinearLayout mFloatView;
+    private TextView mCaptureBtn;
     private WindowManager.LayoutParams mParams;
     private String mTriggerAction = "";
+    private String mCaptureMode = MODE_OVERRIDE;
     private ScriptApi mApi;
+    private final Handler mMain = new Handler(Looper.getMainLooper());
 
     @Override
     public void onCreate() {
@@ -45,45 +61,63 @@ public class ActivityCaptureService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && intent.hasExtra(EXTRA_TRIGGER_ACTION)) {
-            mTriggerAction = intent.getStringExtra(EXTRA_TRIGGER_ACTION);
+        if (intent != null) {
+            String act = intent.getStringExtra(EXTRA_TRIGGER_ACTION);
+            if (act != null && !act.isEmpty()) mTriggerAction = act;
+            String mode = intent.getStringExtra(EXTRA_CAPTURE_MODE);
+            mCaptureMode = MODE_BLACKLIST.equals(mode) ? MODE_BLACKLIST : MODE_OVERRIDE;
         }
         showFloatingPill();
+        updatePillLabel();
         return START_NOT_STICKY;
     }
 
+    private void updatePillLabel() {
+        if (mCaptureBtn != null) {
+            mCaptureBtn.setText(MODE_BLACKLIST.equals(mCaptureMode) ? "捕获加入黑名单" : "捕获当前页面");
+        }
+    }
+
     private void showFloatingPill() {
-        if (mFloatView != null || mWm == null) return;
+        if (mFloatView != null) {
+            mFloatView.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (mWm == null) return;
 
         mFloatView = new LinearLayout(this);
         mFloatView.setOrientation(LinearLayout.HORIZONTAL);
         mFloatView.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xEE1E293B, 0xEE0F172A}
+                new int[]{0xE81C1E22, 0xE8121417}
         );
         bg.setCornerRadius(dp(999));
-        bg.setStroke(dp(1), 0xAA60A5FA);
+        bg.setStroke(dp(1), 0x44FFFFFF);
         mFloatView.setBackground(bg);
-        mFloatView.setPadding(dp(14), dp(8), dp(10), dp(8));
+        mFloatView.setPadding(dp(12), dp(8), dp(8), dp(8));
 
-        TextView captureBtn = new TextView(this);
-        captureBtn.setText("🎯 捕获当前页面");
-        captureBtn.setTextColor(0xFFF8FAFC);
-        captureBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        captureBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        captureBtn.setPadding(0, 0, dp(10), 0);
-        mFloatView.addView(captureBtn);
+        View dot = new View(this);
+        dot.setBackground(UiKit.pill(this,
+                MODE_BLACKLIST.equals(mCaptureMode) ? ThemeManager.DANGER : ThemeManager.WECHAT_GREEN, 0));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dlp.setMargins(0, 0, dp(8), 0);
+        mFloatView.addView(dot, dlp);
+
+        mCaptureBtn = new TextView(this);
+        mCaptureBtn.setTextColor(0xFFF2F5F7);
+        mCaptureBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        mCaptureBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        mCaptureBtn.setPadding(dp(2), dp(2), dp(10), dp(2));
+        mFloatView.addView(mCaptureBtn);
 
         TextView closeBtn = new TextView(this);
-        closeBtn.setText("✕");
-        closeBtn.setTextColor(0xFFCBD5E1);
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        closeBtn.setPadding(dp(6), dp(2), dp(6), dp(2));
-        GradientDrawable closeBg = new GradientDrawable();
-        closeBg.setColor(0x33FFFFFF);
-        closeBg.setCornerRadius(dp(999));
-        closeBtn.setBackground(closeBg);
+        closeBtn.setText("×");
+        closeBtn.setTextColor(0xCCDCE4EA);
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        closeBtn.setGravity(Gravity.CENTER);
+        closeBtn.setPadding(dp(8), dp(1), dp(8), dp(2));
+        UiKit.applyPressEffect(closeBtn, UiKit.pill(this, 0x22FFFFFF, 0), false, 999);
         closeBtn.setOnClickListener(v -> stopSelf());
         mFloatView.addView(closeBtn);
 
@@ -103,7 +137,7 @@ public class ActivityCaptureService extends Service {
         mParams.x = dp(24);
         mParams.y = dp(220);
 
-        captureBtn.setOnTouchListener(new View.OnTouchListener() {
+        mCaptureBtn.setOnTouchListener(new View.OnTouchListener() {
             private int startX, startY;
             private float touchX, touchY;
             private boolean moved;
@@ -117,6 +151,7 @@ public class ActivityCaptureService extends Service {
                         touchX = e.getRawX();
                         touchY = e.getRawY();
                         moved = false;
+                        mFloatView.setAlpha(0.75f);
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         int dx = (int) (e.getRawX() - touchX);
@@ -132,7 +167,9 @@ public class ActivityCaptureService extends Service {
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
-                        if (!moved) {
+                    case MotionEvent.ACTION_CANCEL:
+                        mFloatView.setAlpha(1f);
+                        if (e.getAction() == MotionEvent.ACTION_UP && !moved) {
                             doCapture();
                         }
                         return true;
@@ -150,16 +187,64 @@ public class ActivityCaptureService extends Service {
     }
 
     private void doCapture() {
-        mFloatView.setVisibility(View.INVISIBLE);
+        if (mFloatView != null) mFloatView.setVisibility(View.INVISIBLE);
+        final String action = mTriggerAction;
+        final String mode = mCaptureMode;
         Executors.newSingleThreadExecutor().execute(() -> {
-            String raw = mApi.getForegroundApp();
-            Matcher m = Pattern.compile("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+/[a-zA-Z0-9_.$]+)").matcher(raw == null ? "" : raw);
-            final String component = m.find() ? m.group(1) : "";
-            mApi.shell("am start -n com.shortcutx/.MainActivity -f 0x30000000"
-                    + " --es " + EXTRA_TRIGGER_ACTION + " '" + mTriggerAction + "'"
-                    + " --es " + EXTRA_CAPTURED_COMPONENT + " '" + component + "'");
-            stopSelf();
+            try {
+                Thread.sleep(120);
+            } catch (InterruptedException ignored) {
+            }
+            final String component = detectForegroundComponent();
+            if (component == null || component.isEmpty()) {
+                mMain.post(() -> {
+                    Toast.makeText(this, "未识别到前台页面，请切换到目标应用后重试", Toast.LENGTH_SHORT).show();
+                    if (mFloatView != null) mFloatView.setVisibility(View.VISIBLE);
+                });
+                return;
+            }
+
+            // Launch TriggerConfigActivity directly via root `am start` with CLEAR_TOP | SINGLE_TOP | NEW_TASK (0x34000000)
+            String cmd = "am start -n com.shortcutx/.TriggerConfigActivity -f 0x34000000"
+                    + " --es " + TriggerConfigActivity.EXTRA_ACTION + " '" + safeQuote(action) + "'"
+                    + " --es " + EXTRA_TRIGGER_ACTION + " '" + safeQuote(action) + "'"
+                    + " --es " + EXTRA_CAPTURED_COMPONENT + " '" + safeQuote(component) + "'"
+                    + " --es " + EXTRA_CAPTURE_MODE + " '" + safeQuote(mode) + "'";
+            mApi.shell(cmd);
+            mMain.post(this::stopSelf);
         });
+    }
+
+    private String detectForegroundComponent() {
+        List<String> candidates = new ArrayList<>();
+        String actOut = mApi.shell("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'");
+        extractAll(actOut, candidates);
+        if (candidates.isEmpty()) {
+            String winOut = mApi.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'");
+            extractAll(winOut, candidates);
+        }
+        // Prefer real foreground app (skip rear subscreen launcher and ShortcutX itself if another exists)
+        for (String c : candidates) {
+            if (!c.startsWith("com.xiaomi.subscreencenter/") && !c.startsWith(getPackageName() + "/")) {
+                return c;
+            }
+        }
+        return candidates.isEmpty() ? "" : candidates.get(0);
+    }
+
+    private void extractAll(String raw, List<String> out) {
+        if (raw == null || raw.isEmpty()) return;
+        Matcher m = COMP_PATTERN.matcher(raw);
+        while (m.find()) {
+            String comp = m.group(1);
+            if (comp != null && !out.contains(comp)) {
+                out.add(comp);
+            }
+        }
+    }
+
+    private static String safeQuote(String s) {
+        return s == null ? "" : s.replace("'", "'\\''");
     }
 
     @Override

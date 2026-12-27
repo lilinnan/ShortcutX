@@ -9,18 +9,17 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -28,6 +27,11 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+
+import com.shortcutx.ui.AuroraBackgroundView;
+import com.shortcutx.ui.NavIconView;
+import com.shortcutx.ui.ThemeManager;
+import com.shortcutx.ui.UiKit;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,7 +45,7 @@ import eightbitlab.com.blurview.BlurTarget;
 import eightbitlab.com.blurview.BlurView;
 
 /**
- * Full-screen searchable App & Activity picker with real app icons (Liquid Glass UI).
+ * WeChat × Liquid Glass searchable App & Activity picker with flat pressed darkening.
  * Returns EXTRA_RESULT_KEY = "pkg" or "pkg/ActivityClassName".
  */
 public class AppPickerActivity extends Activity {
@@ -59,7 +63,6 @@ public class AppPickerActivity extends Activity {
     private boolean mShowAllApps = false;
     private boolean mInActivityMode = false;
     private String mSelectedPkg = "";
-    private String mSelectedLabel = "";
     private String mQuery = "";
 
     private final List<AppItem> mAllApps = new ArrayList<>();
@@ -79,7 +82,7 @@ public class AppPickerActivity extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         mLight = ThemeManager.isLight(this);
-        configureEdgeToEdge();
+        UiKit.configureEdgeToEdge(this, mLight);
 
         FrameLayout root = new FrameLayout(this);
         BlurTarget blurTarget = new BlurTarget(this);
@@ -88,35 +91,30 @@ public class AppPickerActivity extends Activity {
 
         final LinearLayout contentCol = new LinearLayout(this);
         contentCol.setOrientation(LinearLayout.VERTICAL);
-        contentCol.setPadding(dp(14), dp(76), dp(14), dp(12));
+        contentCol.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 76), UiKit.dp(this, 14), UiKit.dp(this, 12));
 
-        // Search input
-        mSearchInput = new EditText(this);
-        mSearchInput.setHint("搜索应用名称或包名...");
-        mSearchInput.setSingleLine(true);
-        mSearchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        mSearchInput.setTextColor(ThemeManager.textPrimary(mLight));
-        mSearchInput.setHintTextColor(ThemeManager.textMuted(mLight));
-        mSearchInput.setPadding(dp(14), dp(10), dp(14), dp(10));
-        mSearchInput.setBackground(glassSurface(
-                ThemeManager.cardTop(mLight), ThemeManager.cardBottom(mLight),
-                ThemeManager.cardStroke(mLight), dp(14)));
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sLp.setMargins(0, 0, 0, dp(10));
-        contentCol.addView(mSearchInput, sLp);
+        mSearchInput = UiKit.makeSearchInput(this, mLight, "搜索应用或包名", "");
+        contentCol.addView(mSearchInput);
 
         mLoadingText = new TextView(this);
-        mLoadingText.setText("正在加载已安装应用...");
-        mLoadingText.setTextColor(ThemeManager.textSecondary(mLight));
+        mLoadingText.setText("正在加载...");
+        mLoadingText.setTextColor(ThemeManager.textMuted(mLight));
         mLoadingText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         mLoadingText.setGravity(Gravity.CENTER);
-        mLoadingText.setPadding(0, dp(24), 0, dp(24));
+        mLoadingText.setPadding(0, UiKit.dp(this, 24), 0, UiKit.dp(this, 24));
         contentCol.addView(mLoadingText);
 
+        // Grouped frosted glass frame wrapping ListView
+        FrameLayout listCard = new FrameLayout(this);
+        listCard.setBackground(UiKit.glassSurface(this,
+                ThemeManager.cardTop(mLight), ThemeManager.cardBottom(mLight),
+                ThemeManager.cardStroke(mLight), 16));
+        UiKit.applyRoundedOutline(listCard, UiKit.dp(this, 16));
+
         mListView = new ListView(this);
-        mListView.setDivider(null);
-        mListView.setDividerHeight(dp(8));
+        mListView.setDivider(new ColorDrawable(ThemeManager.divider(mLight)));
+        mListView.setDividerHeight(1);
+        mListView.setSelector(new ColorDrawable(Color.TRANSPARENT));
         mListView.setVerticalScrollBarEnabled(false);
 
         mAdapter = new BaseAdapter() {
@@ -137,13 +135,14 @@ public class AppPickerActivity extends Activity {
 
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
-                LinearLayout card = new LinearLayout(AppPickerActivity.this);
-                card.setOrientation(LinearLayout.HORIZONTAL);
-                card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(12), dp(10), dp(12), dp(10));
-                card.setBackground(glassSurface(
-                        ThemeManager.cardTop(mLight), ThemeManager.cardBottom(mLight),
-                        ThemeManager.cardStroke(mLight), dp(16)));
+                LinearLayout row = new LinearLayout(AppPickerActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(UiKit.dp(AppPickerActivity.this, 16), UiKit.dp(AppPickerActivity.this, 12),
+                        UiKit.dp(AppPickerActivity.this, 14), UiKit.dp(AppPickerActivity.this, 12));
+                UiKit.applyPressEffect(row, mLight);
+                // Keep ListView item click active while preserving pressed darkening on the row
+                row.setClickable(false);
 
                 if (mInActivityMode) {
                     String item = mFilteredActivities.get(position);
@@ -152,8 +151,9 @@ public class AppPickerActivity extends Activity {
 
                     TextView tv = new TextView(AppPickerActivity.this);
                     if (item.equals(mSelectedPkg)) {
-                        tv.setText("★ 整个 App（不限 Activity）");
-                        tv.setTextColor(0xFF3B82F6);
+                        tv.setText("整个应用（不限页面）");
+                        tv.setTextColor(ThemeManager.accent(mLight));
+                        tv.setTypeface(Typeface.DEFAULT_BOLD);
                     } else {
                         int slash = item.indexOf('/');
                         String shortAct = slash >= 0 ? item.substring(slash + 1) : item;
@@ -163,8 +163,9 @@ public class AppPickerActivity extends Activity {
                         tv.setText(shortAct);
                         tv.setTextColor(ThemeManager.textPrimary(mLight));
                     }
-                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                    tv.setTypeface(Typeface.DEFAULT_BOLD);
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                    tv.setMaxLines(1);
+                    tv.setEllipsize(TextUtils.TruncateAt.END);
                     col.addView(tv);
 
                     TextView sub = new TextView(AppPickerActivity.this);
@@ -172,16 +173,20 @@ public class AppPickerActivity extends Activity {
                     sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                     sub.setTypeface(Typeface.MONOSPACE);
                     sub.setTextColor(ThemeManager.textMuted(mLight));
+                    sub.setMaxLines(1);
+                    sub.setEllipsize(TextUtils.TruncateAt.END);
+                    sub.setPadding(0, UiKit.dp(AppPickerActivity.this, 2), 0, 0);
                     col.addView(sub);
 
-                    card.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 } else {
                     AppItem app = mFilteredApps.get(position);
                     ImageView iv = new ImageView(AppPickerActivity.this);
                     iv.setImageDrawable(app.icon);
-                    LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(42), dp(42));
-                    ivLp.setMargins(0, 0, dp(12), 0);
-                    card.addView(iv, ivLp);
+                    LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                            UiKit.dp(AppPickerActivity.this, 38), UiKit.dp(AppPickerActivity.this, 38));
+                    ivLp.setMargins(0, 0, UiKit.dp(AppPickerActivity.this, 12), 0);
+                    row.addView(iv, ivLp);
 
                     LinearLayout col = new LinearLayout(AppPickerActivity.this);
                     col.setOrientation(LinearLayout.VERTICAL);
@@ -189,26 +194,29 @@ public class AppPickerActivity extends Activity {
                     TextView tv = new TextView(AppPickerActivity.this);
                     tv.setText(app.label);
                     tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                    tv.setTypeface(Typeface.DEFAULT_BOLD);
                     tv.setTextColor(ThemeManager.textPrimary(mLight));
+                    tv.setMaxLines(1);
+                    tv.setEllipsize(TextUtils.TruncateAt.END);
                     col.addView(tv);
 
                     TextView sub = new TextView(AppPickerActivity.this);
                     sub.setText(app.pkg);
                     sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                    sub.setTypeface(Typeface.MONOSPACE);
                     sub.setTextColor(ThemeManager.textMuted(mLight));
+                    sub.setMaxLines(1);
+                    sub.setEllipsize(TextUtils.TruncateAt.END);
+                    sub.setPadding(0, UiKit.dp(AppPickerActivity.this, 2), 0, 0);
                     col.addView(sub);
 
-                    card.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                     TextView arrow = new TextView(AppPickerActivity.this);
                     arrow.setText("›");
-                    arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+                    arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
                     arrow.setTextColor(ThemeManager.textMuted(mLight));
-                    card.addView(arrow);
+                    row.addView(arrow);
                 }
-                return card;
+                return row;
             }
         };
         mListView.setAdapter(mAdapter);
@@ -224,7 +232,9 @@ public class AppPickerActivity extends Activity {
                 enterActivityMode(app);
             }
         });
-        contentCol.addView(mListView, new LinearLayout.LayoutParams(
+        listCard.addView(mListView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentCol.addView(listCard, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         blurTarget.addView(contentCol, new FrameLayout.LayoutParams(
@@ -232,46 +242,48 @@ public class AppPickerActivity extends Activity {
         root.addView(blurTarget, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Floating BlurView top bar
+        // WeChat top BlurView bar
         final BlurView topBlur = new BlurView(this);
         topBlur.setupWith(blurTarget).setBlurRadius(22f).setBlurAutoUpdate(true);
         topBlur.setOverlayColor(ThemeManager.headerOverlay(mLight));
-        topBlur.setBackground(glassSurface(
-                mLight ? 0x88FFFFFF : 0x2E1E293B,
-                mLight ? 0x55F8FAFC : 0x1A0F172A,
-                ThemeManager.cardStroke(mLight), 0f));
+        topBlur.setBackground(UiKit.glassSurface(this,
+                mLight ? 0xB8F2F3F5 : 0x55121417,
+                mLight ? 0x99F2F3F5 : 0x44121417,
+                0, 0));
 
         final LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(12), dp(36), dp(12), dp(10));
+        topBar.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 36), UiKit.dp(this, 12), UiKit.dp(this, 10));
 
-        TextView backBtn = new TextView(this);
-        backBtn.setText("‹ 返回");
-        backBtn.setTextColor(ThemeManager.textPrimary(mLight));
-        backBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        backBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-        backBtn.setBackground(pillDrawable(mLight ? 0x66FFFFFF : 0x22FFFFFF, ThemeManager.cardStroke(mLight)));
-        backBtn.setOnClickListener(v -> handleBack());
-        topBar.addView(backBtn);
+        FrameLayout backWrap = new FrameLayout(this);
+        int backSz = UiKit.dp(this, 36);
+        backWrap.setLayoutParams(new LinearLayout.LayoutParams(backSz, backSz));
+        UiKit.applyPressEffect(backWrap, null, mLight, 999);
+        NavIconView backIcon = new NavIconView(this, NavIconView.ICON_BACK);
+        backIcon.setIconStyle(ThemeManager.textPrimary(mLight), false);
+        int iconSz = UiKit.dp(this, 22);
+        backWrap.addView(backIcon, new FrameLayout.LayoutParams(iconSz, iconSz, Gravity.CENTER));
+        backWrap.setOnClickListener(v -> handleBack());
+        topBar.addView(backWrap);
 
         mTitleView = new TextView(this);
         mTitleView.setText("选择应用");
         mTitleView.setTextColor(ThemeManager.textPrimary(mLight));
-        mTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        mTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         mTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-        mTitleView.setPadding(dp(10), 0, dp(6), 0);
+        mTitleView.setPadding(UiKit.dp(this, 4), 0, UiKit.dp(this, 6), 0);
         topBar.addView(mTitleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         mFilterToggle = new TextView(this);
-        mFilterToggle.setText("显示全部");
-        mFilterToggle.setTextColor(ThemeManager.textPrimary(mLight));
-        mFilterToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        mFilterToggle.setPadding(dp(10), dp(5), dp(10), dp(5));
-        mFilterToggle.setBackground(pillDrawable(mLight ? 0x66FFFFFF : 0x2AFFFFFF, ThemeManager.cardStroke(mLight)));
+        mFilterToggle.setText("全部应用");
+        mFilterToggle.setTextColor(ThemeManager.accent(mLight));
+        mFilterToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        mFilterToggle.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 6));
+        UiKit.applyPressEffect(mFilterToggle, null, mLight, 8);
         mFilterToggle.setOnClickListener(v -> {
             mShowAllApps = !mShowAllApps;
-            mFilterToggle.setText(mShowAllApps ? "仅桌面应用" : "显示全部");
+            mFilterToggle.setText(mShowAllApps ? "常用应用" : "全部应用");
             applyFilter();
         });
         topBar.addView(mFilterToggle);
@@ -279,14 +291,20 @@ public class AppPickerActivity extends Activity {
         topBlur.addView(topBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        View bottomLine = new View(this);
+        bottomLine.setBackgroundColor(ThemeManager.divider(mLight));
+        FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        lineLp.gravity = Gravity.BOTTOM;
+        topBlur.addView(bottomLine, lineLp);
+
         root.addView(topBlur, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top = insets.getSystemWindowInsetTop();
             int bottom = insets.getSystemWindowInsetBottom();
-            topBar.setPadding(dp(12), top + dp(8), dp(12), dp(10));
-            contentCol.setPadding(dp(14), top + dp(62), dp(14), Math.max(dp(12), bottom + dp(6)));
+            topBar.setPadding(UiKit.dp(this, 8), top + UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+            contentCol.setPadding(UiKit.dp(this, 14), top + UiKit.dp(this, 56), UiKit.dp(this, 14), Math.max(UiKit.dp(this, 12), bottom + UiKit.dp(this, 8)));
             return insets;
         });
 
@@ -311,9 +329,7 @@ public class AppPickerActivity extends Activity {
             Intent main = new Intent(Intent.ACTION_MAIN);
             main.addCategory(Intent.CATEGORY_LAUNCHER);
             for (ResolveInfo ri : pm.queryIntentActivities(main, 0)) {
-                if (ri.activityInfo != null) {
-                    launcherPkgs.add(ri.activityInfo.packageName);
-                }
+                if (ri.activityInfo != null) launcherPkgs.add(ri.activityInfo.packageName);
             }
 
             List<ApplicationInfo> installed = pm.getInstalledApplications(0);
@@ -340,15 +356,14 @@ public class AppPickerActivity extends Activity {
     private void enterActivityMode(AppItem app) {
         mInActivityMode = true;
         mSelectedPkg = app.pkg;
-        mSelectedLabel = app.label;
-        mTitleView.setText(app.label + " · 选择 Activity");
+        mTitleView.setText(app.label);
         mFilterToggle.setVisibility(View.GONE);
         mQuery = "";
         mSearchInput.setText("");
-        mSearchInput.setHint("搜索 Activity 名称...");
+        mSearchInput.setHint("搜索页面名称");
 
         mAllActivities.clear();
-        mAllActivities.add(app.pkg); // First option: whole App
+        mAllActivities.add(app.pkg);
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(app.pkg, PackageManager.GET_ACTIVITIES);
             if (pi.activities != null) {
@@ -371,7 +386,7 @@ public class AppPickerActivity extends Activity {
             mFilterToggle.setVisibility(View.VISIBLE);
             mQuery = "";
             mSearchInput.setText("");
-            mSearchInput.setHint("搜索应用名称或包名...");
+            mSearchInput.setHint("搜索应用或包名");
             applyFilter();
         } else {
             finish();
@@ -403,46 +418,5 @@ public class AppPickerActivity extends Activity {
             }
         }
         mAdapter.notifyDataSetChanged();
-    }
-
-    private void configureEdgeToEdge() {
-        Window window = getWindow();
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
-                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.TRANSPARENT);
-        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-        if (mLight && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        }
-        window.getDecorView().setSystemUiVisibility(flags);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.setNavigationBarContrastEnforced(false);
-            window.setStatusBarContrastEnforced(false);
-        }
-    }
-
-    private GradientDrawable glassSurface(int topColor, int bottomColor, int strokeColor, float radius) {
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, new int[]{topColor, bottomColor});
-        bg.setCornerRadius(radius);
-        bg.setStroke(dp(1), strokeColor);
-        return bg;
-    }
-
-    private GradientDrawable pillDrawable(int fillColor, int strokeColor) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(fillColor);
-        bg.setCornerRadius(dp(999));
-        bg.setStroke(dp(1), strokeColor);
-        return bg;
-    }
-
-    private int dp(int value) {
-        return (int) TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
     }
 }

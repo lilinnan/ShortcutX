@@ -1,5 +1,8 @@
 package com.shortcutx;
 
+import com.shortcutx.data.ScriptItem;
+import com.shortcutx.data.ScriptStore;
+
 import android.content.Context;
 import android.util.Log;
 

@@ -1,5 +1,9 @@
 package com.shortcutx;
 
+import com.shortcutx.data.ScriptItem;
+import com.shortcutx.data.ScriptStore;
+import com.shortcutx.ui.JsEditorLanguage;
+
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
