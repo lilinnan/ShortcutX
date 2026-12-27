@@ -207,6 +207,8 @@ public class JsEditorLanguage extends EmptyLanguage {
             {"else", "else {\n    \n}", "否则分支"},
             {"for", "for (var i = 0; i < len; i++) {\n    \n}", "循环"},
             {"try", "try {\n    \n} catch (e) {\n    api.log(e);\n}", "异常捕获"},
+            {"function init", "function init(ctx) {\n    \n}", "可选一次性初始化入口（首次或代码修改后执行一次）"},
+            {"function main", "function main(ctx) {\n    \n}", "脚本主入口函数"},
             {"return", "return ", "返回值"},
             {"true", "true", "布尔值"},
             {"false", "false", "布尔值"},

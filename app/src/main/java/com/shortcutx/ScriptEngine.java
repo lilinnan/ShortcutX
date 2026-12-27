@@ -68,6 +68,32 @@ public final class ScriptEngine {
         });
     }
 
+    /** Manually runs only a script's `function init(ctx)` and refreshes its init hash. */
+    public static void runInitAsync(final Context context, final String functionId, final Callback callback) {
+        final Context appCtx = context.getApplicationContext();
+        EXECUTOR.execute(() -> {
+            RunResult res = runInitSync(appCtx, functionId);
+            if (callback != null) {
+                callback.onComplete(res);
+            }
+        });
+    }
+
+    public static RunResult runInitSync(Context context, String functionId) {
+        RunResult res = new RunResult();
+        long start = System.currentTimeMillis();
+        ScriptItem item = ScriptStore.findById(context, functionId);
+        if (item == null) {
+            res.ok = false;
+            res.error = "未找到脚本: " + functionId;
+            res.elapsedMs = System.currentTimeMillis() - start;
+            return res;
+        }
+        ScriptStore.appendLog(context, "初始化 [" + item.name + "] (" + functionId + ")");
+        return runRhino(context, item.code, item.id, "manual_init", functionId, false, "",
+                res, start, null, null, null, true, true);
+    }
+
     public static RunResult executeSync(
             Context context,
             String triggerAction,
@@ -105,7 +131,7 @@ public final class ScriptEngine {
 
         ScriptStore.appendLog(context, "运行 [" + item.name + "] (" + functionId + ") <- " + triggerAction);
         return runRhino(context, item.code, item.id, triggerAction, functionId, isScreenLocked, foregroundApp,
-                res, start, sharedText, sharedFiles, sharedMime);
+                res, start, sharedText, sharedFiles, sharedMime, false, false);
     }
 
     /**
@@ -124,7 +150,7 @@ public final class ScriptEngine {
         String trigger = triggerAction == null ? "" : triggerAction;
         ScriptStore.appendLog(context, "运行 [API 调试脚本] <- " + trigger);
         return runRhino(context, code == null ? "" : code, "shortcutx_api_adhoc", trigger,
-                "api_adhoc", isScreenLocked, foregroundApp, res, start, null, null, null);
+                "api_adhoc", isScreenLocked, foregroundApp, res, start, null, null, null, false, false);
     }
 
     private static RunResult runRhino(
@@ -139,7 +165,9 @@ public final class ScriptEngine {
             long start,
             String sharedText,
             String[] sharedFiles,
-            String sharedMime
+            String sharedMime,
+            boolean forceInit,
+            boolean initOnly
     ) {
         final StringBuilder captured = new StringBuilder();
 
@@ -171,12 +199,6 @@ public final class ScriptEngine {
 
             rhino.evaluateString(scope, code, scriptId + ".js", 1, null);
 
-            // Strictly require a `main(ctx)` entry function.
-            Object mainObj = scope.get("main", scope);
-            if (!(mainObj instanceof org.mozilla.javascript.Function)) {
-                throw new IllegalStateException("脚本必须定义入口函数: function main(ctx) { ... }");
-            }
-            org.mozilla.javascript.Function mainFn = (org.mozilla.javascript.Function) mainObj;
             Scriptable ctxObj = rhino.newObject(scope);
             ScriptableObject.putProperty(ctxObj, "triggerAction", triggerAction == null ? "" : triggerAction);
             ScriptableObject.putProperty(ctxObj, "functionId", functionId == null ? "" : functionId);
@@ -191,6 +213,40 @@ public final class ScriptEngine {
                 }
             }
             ScriptableObject.putProperty(ctxObj, "sharedFiles", sharedFilesArr);
+
+            // Optional one-time `init(ctx)` lifecycle: runs once per script code hash (or on manual init).
+            Object initObj = scope.get("init", scope);
+            if (initObj instanceof org.mozilla.javascript.Function) {
+                boolean isAdhoc = "shortcutx_api_adhoc".equals(scriptId);
+                String codeHash = isAdhoc ? "" : ScriptStore.computeCodeHash(code);
+                boolean needInit = forceInit || isAdhoc || !codeHash.equals(ScriptStore.getInitHash(context, scriptId));
+                if (needInit) {
+                    org.mozilla.javascript.Function initFn = (org.mozilla.javascript.Function) initObj;
+                    Object initRet = initFn.call(rhino, scope, scope, new Object[]{ctxObj});
+                    if (!isAdhoc) {
+                        ScriptStore.setInitHash(context, scriptId, codeHash);
+                    }
+                    ScriptStore.appendLog(context, "初始化完成 [" + scriptId + "]");
+                    if (initOnly) {
+                        res.ok = true;
+                        if (initRet != null && initRet != org.mozilla.javascript.Context.getUndefinedValue()) {
+                            if (captured.length() > 0) captured.append('\n');
+                            captured.append("=> ").append(org.mozilla.javascript.Context.toString(initRet));
+                        }
+                        res.output = captured.toString();
+                        return res;
+                    }
+                }
+            } else if (initOnly) {
+                throw new IllegalStateException("脚本未定义初始化函数: function init(ctx) { ... }");
+            }
+
+            // Strictly require a `main(ctx)` entry function.
+            Object mainObj = scope.get("main", scope);
+            if (!(mainObj instanceof org.mozilla.javascript.Function)) {
+                throw new IllegalStateException("脚本必须定义入口函数: function main(ctx) { ... }");
+            }
+            org.mozilla.javascript.Function mainFn = (org.mozilla.javascript.Function) mainObj;
             Object ret = mainFn.call(rhino, scope, scope, new Object[]{ctxObj});
 
             res.ok = true;

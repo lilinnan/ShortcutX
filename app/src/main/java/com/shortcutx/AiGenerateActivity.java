@@ -295,7 +295,7 @@ public class AiGenerateActivity extends Activity {
                 + (mEditMode ? "修改" : "生成") + "助手。\n"
                 + "请严格按以下要求只输出完整的 JavaScript 代码，不要输出任何额外解释：\n"
                 + "1. 顶部保留或更新注释：\n// @name 简短中文名\n// @description 一句话说明\n"
-                + "2. 必须定义入口函数 function main(ctx) { ... }，ctx 包含 triggerAction, functionId, isScreenLocked, foregroundApp；当通过系统分享面板触发（triggerAction == 'share'）时还有 sharedText（分享文本）、sharedMime（MIME）、sharedFiles（本地文件路径数组）。\n"
+                + "2. 必须定义入口函数 function main(ctx) { ... }，ctx 包含 triggerAction, functionId, isScreenLocked, foregroundApp；当通过系统分享面板触发（triggerAction == 'share'）时还有 sharedText（分享文本）、sharedMime（MIME）、sharedFiles（本地文件路径数组）。如需一次性持久化初始化（如写入默认存储配置），可额外定义可选的 function init(ctx) { ... }，引擎仅在首次运行或代码修改后自动执行一次。\n"
                 + "3. 可拆分辅助函数，代码简洁可靠。\n"
                 + "4. 完整可用全局对象 api 的所有方法清单（签名 : 说明）：\n"
                 + JsEditorLanguage.buildAiApiDocs()

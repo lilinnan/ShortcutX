@@ -252,11 +252,19 @@ public class ScriptEditorActivity extends Activity {
         topBar.addView(runBtn);
 
         TextView moreBtn = makeHeaderAction("···", ThemeManager.textSecondary(mLight));
-        moreBtn.setOnClickListener(v -> GlassDialog.showMenu(this, null, new String[]{"导出 .js 文件", "撤销", "重做"}, which -> {
-            if (which == 0) startExportJs();
-            else if (which == 1) mEditor.undo();
-            else mEditor.redo();
-        }));
+        moreBtn.setOnClickListener(v -> {
+            boolean hasInit = ScriptStore.hasInitFunction(mEditor.getText().toString());
+            String[] items = hasInit
+                    ? new String[]{"执行初始化", "导出 .js 文件", "撤销", "重做"}
+                    : new String[]{"导出 .js 文件", "撤销", "重做"};
+            GlassDialog.showMenu(this, null, items, which -> {
+                String choice = items[which];
+                if ("执行初始化".equals(choice)) runInitWithConsole();
+                else if ("导出 .js 文件".equals(choice)) startExportJs();
+                else if ("撤销".equals(choice)) mEditor.undo();
+                else mEditor.redo();
+            });
+        });
         topBar.addView(moreBtn);
 
         TextView saveBtn = new TextView(this);
@@ -369,6 +377,31 @@ public class ScriptEditorActivity extends Activity {
         chip.setLayoutParams(lp);
         chip.setOnClickListener(onClick);
         bar.addView(chip);
+    }
+
+    private void runInitWithConsole() {
+        saveCurrent(false);
+        mConsolePanel.setVisibility(View.VISIBLE);
+        mConsoleHeader.setText("初始化中...");
+        mConsoleHeader.setTextColor(ThemeManager.WARN);
+        mConsoleBody.setText("正在执行 init(ctx)...");
+
+        ScriptEngine.runInitAsync(this, mScriptId, res -> runOnUiThread(() -> {
+            if (res.ok) {
+                mConsoleHeader.setText("初始化完成 · " + res.elapsedMs + " ms");
+                mConsoleHeader.setTextColor(ThemeManager.accent(mLight));
+                mConsoleBody.setText(res.output == null || res.output.isEmpty() ? "(无输出)" : res.output);
+                mConsoleBody.setTextColor(ThemeManager.textPrimary(mLight));
+            } else {
+                mConsoleHeader.setText("初始化异常 · " + res.elapsedMs + " ms");
+                mConsoleHeader.setTextColor(ThemeManager.DANGER);
+                String text = res.error == null ? "未知错误" : res.error;
+                if (res.output != null && !res.output.isEmpty()) text += "\n" + res.output;
+                mConsoleBody.setText(text);
+                mConsoleBody.setTextColor(ThemeManager.DANGER);
+                if (res.errorLine > 0) jumpToLine(res.errorLine);
+            }
+        }));
     }
 
     private void runWithConsole() {

@@ -221,6 +221,7 @@ public final class ScriptsTabRenderer {
         List<String> opts = new ArrayList<>();
         opts.add("编辑");
         opts.add("运行");
+        if (ScriptStore.hasInitFunction(item.code)) opts.add("执行初始化");
         final boolean hasSource = !TextUtils.isEmpty(item.sourceUrl);
         if (hasSource) opts.add("更新远程脚本");
         if (!item.builtIn) opts.add("删除");
@@ -233,6 +234,11 @@ public final class ScriptsTabRenderer {
             } else if ("运行".equals(choice)) {
                 Toast.makeText(activity, "正在运行", Toast.LENGTH_SHORT).show();
                 ScriptEngine.executeAsync(activity, "manual_test", item.id);
+            } else if ("执行初始化".equals(choice)) {
+                Toast.makeText(activity, "正在初始化", Toast.LENGTH_SHORT).show();
+                ScriptEngine.runInitAsync(activity, item.id, res -> activity.runOnUiThread(() ->
+                        Toast.makeText(activity, res.ok ? "初始化完成" : ("初始化失败: " + res.error),
+                                Toast.LENGTH_SHORT).show()));
             } else if ("更新远程脚本".equals(choice)) {
                 activity.fetchAndSaveFromUrl(item.sourceUrl, item.id);
             } else if ("删除".equals(choice)) {

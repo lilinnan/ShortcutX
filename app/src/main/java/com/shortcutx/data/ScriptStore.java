@@ -8,6 +8,8 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Stores user-defined and built-in JavaScript shortcut functions, execution logs,
@@ -26,6 +29,8 @@ public final class ScriptStore {
     private static final String KEY_SCRIPTS_JSON = "scripts_json";
     private static final String KEY_SEEDED = "seeded_v2";
     private static final String KEY_LAST_HOOK_TS = "last_hook_ts";
+    private static final String KEY_INIT_HASH_PREFIX = "init_hash_";
+    private static final Pattern INIT_FN_PATTERN = Pattern.compile("\\bfunction\\s+init\\s*\\(");
 
     private static final String PREF_LOGS = "shortcutx_logs";
     private static final String KEY_LOGS_JSON = "logs_json";
@@ -213,9 +218,12 @@ public final class ScriptStore {
                 "Frida 调用其他 App 功能",
                 "通过 LSPosed 向目标 App 进程注入 Frida 脚本，调用其内部方法/拦截逻辑",
                 "// @name Frida 调用其他 App 功能\n"
-                + "// @description 给目标 App 注入处理脚本，并通过 api.fridaCall 调用其内部能力\n"
+                + "// @description init 中配置一次目标脚本，main 中按需调用其内部能力\n"
                 + "\n"
-                + "function main(ctx) {\n"
+                + "var PKG = \"com.example.app\";\n"
+                + "\n"
+                + "// 仅在首次运行、脚本修改后首次运行，或手动点「执行初始化」时执行一次\n"
+                + "function init(ctx) {\n"
                 + "    // ① 目标 App 进程内运行的 Frida 处理脚本（可用 Java.use / Interceptor 等）\n"
                 + "    var handler = [\n"
                 + "        'sxExport(\"ping\", function () { return \"pong\"; });',\n"
@@ -226,11 +234,11 @@ public final class ScriptStore {
                 + "        '});'\n"
                 + "    ].join(\"\\n\");\n"
                 + "\n"
-                + "    // ② 配置注入（仅需一次；修改脚本后需重启目标 App 生效）\n"
-                + "    //    前提：已在 LSPosed 中把目标 App 加入 ShortcutX 的作用域\n"
-                + "    var PKG = \"com.example.app\";\n"
+                + "    // ② 配置注入（前提：已在 LSPosed 中把目标 App 加入 ShortcutX 的作用域）\n"
                 + "    api.log(api.fridaSetScript(PKG, handler));\n"
+                + "}\n"
                 + "\n"
+                + "function main(ctx) {\n"
                 + "    // ③ 启动目标 App（或手动切到目标 App），等待注入脚本就绪\n"
                 + "    api.startApp(PKG);\n"
                 + "    for (var i = 0; i < 20; i++) {\n"
@@ -248,6 +256,48 @@ public final class ScriptStore {
                 false
         ));
         return templates;
+    }
+
+    public static boolean hasInitFunction(String code) {
+        return code != null && INIT_FN_PATTERN.matcher(code).find();
+    }
+
+    public static String computeCodeHash(String code) {
+        String s = code == null ? "" : code;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] dig = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(dig.length * 2);
+            for (byte b : dig) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return String.valueOf(s.hashCode());
+        }
+    }
+
+    public static String getInitHash(Context context, String scriptId) {
+        if (scriptId == null || scriptId.isEmpty()) return "";
+        return context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
+                .getString(KEY_INIT_HASH_PREFIX + scriptId, "");
+    }
+
+    public static void setInitHash(Context context, String scriptId, String hash) {
+        if (scriptId == null || scriptId.isEmpty()) return;
+        context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_INIT_HASH_PREFIX + scriptId, hash == null ? "" : hash)
+                .apply();
+    }
+
+    public static void clearInitHash(Context context, String scriptId) {
+        if (scriptId == null || scriptId.isEmpty()) return;
+        context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_INIT_HASH_PREFIX + scriptId)
+                .apply();
     }
 
     public static void markHookActive(Context context) {
@@ -376,6 +426,7 @@ public final class ScriptStore {
         List<ScriptItem> items = getAll(context);
         items.removeIf(item -> item.id.equals(id));
         saveAll(context, items);
+        clearInitHash(context, id);
         try {
             return TriggerRuleStore.removeScriptReferences(context, id);
         } catch (Throwable t) {
