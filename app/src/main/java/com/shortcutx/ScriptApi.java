@@ -395,6 +395,17 @@ public class ScriptApi {
             n.onCancel = o.optString("onCancel", "");
             n.confirmText = o.optString("confirmText", "");
             n.cancelText = o.optString("cancelText", "");
+            n.titleColor = firstNonEmpty(o.optString("titleColor", ""), o.optString("color", ""), "");
+            n.titleBold = o.optBoolean("titleBold", o.optBoolean("bold", false));
+            n.titleItalic = o.optBoolean("titleItalic", o.optBoolean("italic", false));
+            n.titleUnderline = o.optBoolean("titleUnderline", o.optBoolean("underline", false));
+            n.titleStrike = o.optBoolean("titleStrike", o.optBoolean("strike", false));
+            n.subtitleColor = o.optString("subtitleColor", "");
+            n.subtitleBold = o.optBoolean("subtitleBold", false);
+            n.subtitleItalic = o.optBoolean("subtitleItalic", false);
+            n.rightColor = o.optString("rightColor", "");
+            n.rightBold = o.optBoolean("rightBold", false);
+            n.rightItalic = o.optBoolean("rightItalic", false);
             n.type = normalizeNodeType(o.optString("type", ""), o.optBoolean("input", false));
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
@@ -448,6 +459,17 @@ public class ScriptApi {
             n.onCancel = jsPropString(s, "onCancel");
             n.confirmText = jsPropString(s, "confirmText");
             n.cancelText = jsPropString(s, "cancelText");
+            n.titleColor = firstNonEmpty(jsPropString(s, "titleColor"), jsPropString(s, "color"), "");
+            n.titleBold = jsPropBool(s, "titleBold", jsPropBool(s, "bold", false));
+            n.titleItalic = jsPropBool(s, "titleItalic", jsPropBool(s, "italic", false));
+            n.titleUnderline = jsPropBool(s, "titleUnderline", jsPropBool(s, "underline", false));
+            n.titleStrike = jsPropBool(s, "titleStrike", jsPropBool(s, "strike", false));
+            n.subtitleColor = jsPropString(s, "subtitleColor");
+            n.subtitleBold = jsPropBool(s, "subtitleBold", false);
+            n.subtitleItalic = jsPropBool(s, "subtitleItalic", false);
+            n.rightColor = jsPropString(s, "rightColor");
+            n.rightBold = jsPropBool(s, "rightBold", false);
+            n.rightItalic = jsPropBool(s, "rightItalic", false);
             n.type = normalizeNodeType(jsPropString(s, "type"), jsPropBool(s, "input", false));
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(

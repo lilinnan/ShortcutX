@@ -292,6 +292,18 @@ public class OverlayDialogActivity extends Activity {
         public int popToDepth = 0; // 1 = root, 2 = first submenu, etc. (0 = default root)
         public List<String> navPath;
         public boolean multiline = true;
+        // Rich text styling (optional; HTML tags like <b>, <i>, <font color="#..."> also work inline)
+        public String titleColor;
+        public boolean titleBold = false;
+        public boolean titleItalic = false;
+        public boolean titleUnderline = false;
+        public boolean titleStrike = false;
+        public String subtitleColor;
+        public boolean subtitleBold = false;
+        public boolean subtitleItalic = false;
+        public String rightColor;
+        public boolean rightBold = false;
+        public boolean rightItalic = false;
         public double min = 0;
         public double max = 100;
         public double step = 1;
@@ -1171,7 +1183,7 @@ public class OverlayDialogActivity extends Activity {
         LevelFrame frame = mTreeStack.get(depth - 1);
 
         mTreeBackWrap.setVisibility(depth > 1 ? View.VISIBLE : View.INVISIBLE);
-        mTreeTitleView.setText(frame.title);
+        mTreeTitleView.setText(UiKit.parseRichText(frame.title));
         updateBreadcrumb(depth > 1, false);
 
         mTreeListContainer.removeAllViews();
@@ -1225,6 +1237,7 @@ public class OverlayDialogActivity extends Activity {
                         ThemeManager.textMuted(mLight),
                         showArrow
                 );
+                applyNodeRichStyles(row, node);
                 row.setOnClickListener(v -> {
                     if (node.isInteractiveLeaf()) {
                         enterInteractiveStep(node);
@@ -1254,6 +1267,32 @@ public class OverlayDialogActivity extends Activity {
         capScrollHeight(items != null && items.size() > 7);
         mTreeScroll.scrollTo(0, 0);
         animateTreeContainer(animDir);
+    }
+
+    private void applyNodeRichStyles(LinearLayout row, MenuNode node) {
+        if (row == null || node == null) return;
+        if (row.getChildCount() > 0 && row.getChildAt(0) instanceof LinearLayout) {
+            LinearLayout left = (LinearLayout) row.getChildAt(0);
+            if (left.getChildCount() > 0 && left.getChildAt(0) instanceof TextView) {
+                UiKit.applyTextStyle((TextView) left.getChildAt(0),
+                        node.titleColor, node.titleBold, node.titleItalic,
+                        node.titleUnderline, node.titleStrike);
+            }
+            if (left.getChildCount() > 1 && left.getChildAt(1) instanceof TextView) {
+                UiKit.applyTextStyle((TextView) left.getChildAt(1),
+                        node.subtitleColor, node.subtitleBold, node.subtitleItalic,
+                        false, false);
+            }
+        }
+        // Right value TextView sits right after `left` when present
+        if (row.getChildCount() > 1 && row.getChildAt(1) instanceof TextView) {
+            TextView rightTv = (TextView) row.getChildAt(1);
+            if (!"›".equals(String.valueOf(rightTv.getText()))) {
+                UiKit.applyTextStyle(rightTv,
+                        node.rightColor, node.rightBold, node.rightItalic,
+                        false, false);
+            }
+        }
     }
 
     private String buildRightPreview(MenuNode node) {

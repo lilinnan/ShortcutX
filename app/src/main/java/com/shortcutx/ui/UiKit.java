@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -11,6 +12,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
+import android.text.Html;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -163,6 +165,42 @@ public final class UiKit {
         return card;
     }
 
+    /** Parses lightweight HTML rich text (`<b>`, `<i>`, `<u>`, `<s>`, `<font color="#...">`, `<small>`, `<big>`). */
+    public static CharSequence parseRichText(String text) {
+        if (text == null) return "";
+        if (text.indexOf('<') < 0 || text.indexOf('>') < 0) return text;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            return Html.fromHtml(text, Html.FROM_HTML_MODE_COMPACT);
+        }
+        return Html.fromHtml(text);
+    }
+
+    /** Applies optional color, bold, italic, underline, and strikethrough styles to a TextView. */
+    public static void applyTextStyle(
+            TextView tv, String colorHex, boolean bold, boolean italic, boolean underline, boolean strike
+    ) {
+        if (tv == null) return;
+        if (!TextUtils.isEmpty(colorHex)) {
+            try {
+                String hex = colorHex.trim();
+                if (!hex.startsWith("#")) hex = "#" + hex;
+                tv.setTextColor(Color.parseColor(hex));
+            } catch (Throwable ignored) {
+            }
+        }
+        int style = Typeface.NORMAL;
+        if (bold && italic) style = Typeface.BOLD_ITALIC;
+        else if (bold) style = Typeface.BOLD;
+        else if (italic) style = Typeface.ITALIC;
+        if (style != Typeface.NORMAL) {
+            tv.setTypeface(tv.getTypeface(), style);
+        }
+        int flags = tv.getPaintFlags();
+        if (underline) flags |= Paint.UNDERLINE_TEXT_FLAG;
+        if (strike) flags |= Paint.STRIKE_THRU_TEXT_FLAG;
+        tv.setPaintFlags(flags);
+    }
+
     /** Clean WeChat-style cell row inside a grouped glass card (with pressed darkening). */
     public static LinearLayout makeListRow(
             Context ctx, boolean light,
@@ -180,7 +218,7 @@ public final class UiKit {
         left.setOrientation(LinearLayout.VERTICAL);
 
         TextView t = new TextView(ctx);
-        t.setText(title);
+        t.setText(parseRichText(title));
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         t.setTextColor(ThemeManager.textPrimary(light));
         t.setMaxLines(1);
@@ -189,7 +227,7 @@ public final class UiKit {
 
         if (subtitle != null && !subtitle.isEmpty()) {
             TextView s = new TextView(ctx);
-            s.setText(subtitle);
+            s.setText(parseRichText(subtitle));
             s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             s.setTextColor(ThemeManager.textMuted(light));
             s.setMaxLines(1);
@@ -202,7 +240,7 @@ public final class UiKit {
 
         if (rightValue != null && !rightValue.isEmpty()) {
             TextView v = new TextView(ctx);
-            v.setText(rightValue);
+            v.setText(parseRichText(rightValue));
             v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             v.setTextColor(rightValueColor);
             v.setMaxLines(1);
