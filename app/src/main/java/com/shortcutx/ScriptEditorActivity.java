@@ -253,16 +253,39 @@ public class ScriptEditorActivity extends Activity {
 
         TextView moreBtn = makeHeaderAction("···", ThemeManager.textSecondary(mLight));
         moreBtn.setOnClickListener(v -> {
-            boolean hasInit = ScriptStore.hasInitFunction(mEditor.getText().toString());
-            String[] items = hasInit
-                    ? new String[]{"执行初始化", "导出 .js 文件", "撤销", "重做"}
-                    : new String[]{"导出 .js 文件", "撤销", "重做"};
+            String curCode = mEditor.getText().toString();
+            java.util.List<String> opts = new java.util.ArrayList<>();
+            if (ScriptStore.hasSettingsFunction(curCode)) opts.add("脚本设置");
+            if (ScriptStore.hasInitFunction(curCode)) opts.add("执行初始化");
+            boolean shareOn = ScriptStore.isShareEnabled(this, mScriptId);
+            opts.add(shareOn ? "移除分享入口" : "设为分享入口");
+            opts.add("导出 .js 文件");
+            opts.add("撤销");
+            opts.add("重做");
+            final String[] items = opts.toArray(new String[0]);
             GlassDialog.showMenu(this, null, items, which -> {
                 String choice = items[which];
-                if ("执行初始化".equals(choice)) runInitWithConsole();
-                else if ("导出 .js 文件".equals(choice)) startExportJs();
-                else if ("撤销".equals(choice)) mEditor.undo();
-                else mEditor.redo();
+                if ("脚本设置".equals(choice)) {
+                    saveCurrent(false);
+                    ScriptEngine.runSettingsAsync(this, mScriptId, res -> runOnUiThread(() -> {
+                        if (!res.ok && res.error != null) {
+                            Toast.makeText(this, "设置执行失败: " + res.error, Toast.LENGTH_SHORT).show();
+                        }
+                    }));
+                } else if ("执行初始化".equals(choice)) {
+                    runInitWithConsole();
+                } else if ("设为分享入口".equals(choice) || "移除分享入口".equals(choice)) {
+                    saveCurrent(false);
+                    boolean next = !shareOn;
+                    ScriptStore.setShareEnabled(this, mScriptId, next);
+                    Toast.makeText(this, next ? "已加入系统分享面板" : "已从系统分享面板移除", Toast.LENGTH_SHORT).show();
+                } else if ("导出 .js 文件".equals(choice)) {
+                    startExportJs();
+                } else if ("撤销".equals(choice)) {
+                    mEditor.undo();
+                } else {
+                    mEditor.redo();
+                }
             });
         });
         topBar.addView(moreBtn);

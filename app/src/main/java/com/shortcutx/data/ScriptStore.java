@@ -3,7 +3,15 @@ package com.shortcutx.data;
 import com.shortcutx.ScriptApi;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
+import android.os.Build;
+
+import com.shortcutx.R;
+import com.shortcutx.ShareTargetActivity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -12,10 +20,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -30,7 +41,9 @@ public final class ScriptStore {
     private static final String KEY_SEEDED = "seeded_v2";
     private static final String KEY_LAST_HOOK_TS = "last_hook_ts";
     private static final String KEY_INIT_HASH_PREFIX = "init_hash_";
+    private static final String KEY_SHARE_ENABLED_IDS = "share_enabled_ids";
     private static final Pattern INIT_FN_PATTERN = Pattern.compile("\\bfunction\\s+init\\s*\\(");
+    private static final Pattern SETTINGS_FN_PATTERN = Pattern.compile("\\bfunction\\s+settings\\s*\\(");
 
     private static final String PREF_LOGS = "shortcutx_logs";
     private static final String KEY_LOGS_JSON = "logs_json";
@@ -317,6 +330,78 @@ public final class ScriptStore {
         return code != null && INIT_FN_PATTERN.matcher(code).find();
     }
 
+    public static boolean hasSettingsFunction(String code) {
+        return code != null && SETTINGS_FN_PATTERN.matcher(code).find();
+    }
+
+    /** Deletes the script's isolated KV storage (`shortcutx_kv_<scriptId>`). */
+    public static void clearScriptStorage(Context context, String scriptId) {
+        if (scriptId == null || scriptId.isEmpty()) return;
+        String prefName = ScriptApi.PREF_KV_PREFIX + scriptId;
+        try {
+            context.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.deleteSharedPreferences(prefName);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static Set<String> getShareEnabledIds(Context context) {
+        SharedPreferences p = context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE);
+        Set<String> raw = p.getStringSet(KEY_SHARE_ENABLED_IDS, null);
+        return raw == null ? new HashSet<>() : new HashSet<>(raw);
+    }
+
+    public static boolean isShareEnabled(Context context, String scriptId) {
+        return scriptId != null && getShareEnabledIds(context).contains(scriptId);
+    }
+
+    public static void setShareEnabled(Context context, String scriptId, boolean enabled) {
+        if (scriptId == null || scriptId.isEmpty()) return;
+        Set<String> set = getShareEnabledIds(context);
+        if (enabled) set.add(scriptId);
+        else set.remove(scriptId);
+        context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(KEY_SHARE_ENABLED_IDS, set)
+                .apply();
+        syncShareShortcuts(context);
+    }
+
+    /** Publishes enabled scripts as Direct Share targets via Android ShortcutManager. */
+    public static void syncShareShortcuts(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return;
+        try {
+            ShortcutManager sm = context.getSystemService(ShortcutManager.class);
+            if (sm == null) return;
+            Set<String> enabled = getShareEnabledIds(context);
+            Set<String> cat = Collections.singleton("com.shortcutx.category.SHARE_TARGET");
+            List<ShortcutInfo> infos = new ArrayList<>();
+            int max = Math.max(1, sm.getMaxShortcutCountPerActivity());
+            for (ScriptItem item : getAll(context)) {
+                if (!enabled.contains(item.id)) continue;
+                if (infos.size() >= max) break;
+                Intent launch = new Intent(context, ShareTargetActivity.class);
+                launch.setAction(Intent.ACTION_SEND);
+                launch.setType("*/*");
+                launch.putExtra(ShareTargetActivity.EXTRA_DIRECT_SCRIPT_ID, item.id);
+                ShortcutInfo.Builder b = new ShortcutInfo.Builder(context, "share_" + item.id)
+                        .setShortLabel(item.name == null || item.name.isEmpty() ? item.id : item.name)
+                        .setLongLabel(item.name == null || item.name.isEmpty() ? item.id : item.name)
+                        .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+                        .setCategories(cat)
+                        .setIntent(launch);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    b.setLongLived(true);
+                }
+                infos.add(b.build());
+            }
+            sm.setDynamicShortcuts(infos);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static String computeCodeHash(String code) {
         String s = code == null ? "" : code;
         try {
@@ -482,6 +567,8 @@ public final class ScriptStore {
         items.removeIf(item -> item.id.equals(id));
         saveAll(context, items);
         clearInitHash(context, id);
+        clearScriptStorage(context, id);
+        setShareEnabled(context, id, false);
         try {
             return TriggerRuleStore.removeScriptReferences(context, id);
         } catch (Throwable t) {

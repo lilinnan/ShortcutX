@@ -39,6 +39,8 @@ import java.util.concurrent.Executors;
  */
 public class ShareTargetActivity extends Activity {
 
+    public static final String EXTRA_DIRECT_SCRIPT_ID = "direct_script_id";
+
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
     @Override
@@ -80,6 +82,14 @@ public class ShareTargetActivity extends Activity {
             }
         }
         final String sharedText = text;
+        String directId = intent.getStringExtra(EXTRA_DIRECT_SCRIPT_ID);
+        if (TextUtils.isEmpty(directId) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            String scId = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID);
+            if (scId != null && scId.startsWith("share_")) {
+                directId = scId.substring(6);
+            }
+        }
+        final String targetScriptId = directId;
 
         final Dialog loading = GlassDialog.showLoading(this, "正在读取分享内容...");
 
@@ -123,7 +133,16 @@ public class ShareTargetActivity extends Activity {
                 }
                 if (isFinishing() || isDestroyed()) return;
                 ScriptStore.appendLog(this, "收到分享内容: 文本=" + sharedText.length()
-                        + " 字符, 文件=" + copied.size() + ", mime=" + mime);
+                        + " 字符, 文件=" + copied.size() + ", mime=" + mime
+                        + (TextUtils.isEmpty(targetScriptId) ? "" : ", direct=" + targetScriptId));
+                if (!TextUtils.isEmpty(targetScriptId)) {
+                    ScriptItem direct = ScriptStore.findById(this, targetScriptId);
+                    if (direct != null) {
+                        launchScript(direct, sharedText, copied, mime);
+                        return;
+                    }
+                    Toast.makeText(this, "目标脚本不存在，请手动选择", Toast.LENGTH_SHORT).show();
+                }
                 showScriptChooser(sharedText, copied, mime);
             });
         });

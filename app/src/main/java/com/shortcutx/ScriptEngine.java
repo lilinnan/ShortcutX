@@ -91,7 +91,33 @@ public final class ScriptEngine {
         }
         ScriptStore.appendLog(context, "初始化 [" + item.name + "] (" + functionId + ")");
         return runRhino(context, item.code, item.id, "manual_init", functionId, false, "",
-                res, start, null, null, null, true, true);
+                res, start, null, null, null, true, true, false);
+    }
+
+    /** Manually runs only a script's `function settings(ctx)` entry. */
+    public static void runSettingsAsync(final Context context, final String functionId, final Callback callback) {
+        final Context appCtx = context.getApplicationContext();
+        EXECUTOR.execute(() -> {
+            RunResult res = runSettingsSync(appCtx, functionId);
+            if (callback != null) {
+                callback.onComplete(res);
+            }
+        });
+    }
+
+    public static RunResult runSettingsSync(Context context, String functionId) {
+        RunResult res = new RunResult();
+        long start = System.currentTimeMillis();
+        ScriptItem item = ScriptStore.findById(context, functionId);
+        if (item == null) {
+            res.ok = false;
+            res.error = "未找到脚本: " + functionId;
+            res.elapsedMs = System.currentTimeMillis() - start;
+            return res;
+        }
+        ScriptStore.appendLog(context, "打开设置 [" + item.name + "] (" + functionId + ")");
+        return runRhino(context, item.code, item.id, "settings", functionId, false, "",
+                res, start, null, null, null, false, false, true);
     }
 
     public static RunResult executeSync(
@@ -131,7 +157,7 @@ public final class ScriptEngine {
 
         ScriptStore.appendLog(context, "运行 [" + item.name + "] (" + functionId + ") <- " + triggerAction);
         return runRhino(context, item.code, item.id, triggerAction, functionId, isScreenLocked, foregroundApp,
-                res, start, sharedText, sharedFiles, sharedMime, false, false);
+                res, start, sharedText, sharedFiles, sharedMime, false, false, false);
     }
 
     /**
@@ -150,7 +176,7 @@ public final class ScriptEngine {
         String trigger = triggerAction == null ? "" : triggerAction;
         ScriptStore.appendLog(context, "运行 [API 调试脚本] <- " + trigger);
         return runRhino(context, code == null ? "" : code, "shortcutx_api_adhoc", trigger,
-                "api_adhoc", isScreenLocked, foregroundApp, res, start, null, null, null, false, false);
+                "api_adhoc", isScreenLocked, foregroundApp, res, start, null, null, null, false, false, false);
     }
 
     private static RunResult runRhino(
@@ -167,7 +193,8 @@ public final class ScriptEngine {
             String[] sharedFiles,
             String sharedMime,
             boolean forceInit,
-            boolean initOnly
+            boolean initOnly,
+            boolean settingsOnly
     ) {
         final StringBuilder captured = new StringBuilder();
 
@@ -187,7 +214,7 @@ public final class ScriptEngine {
             });
 
             Scriptable scope = rhino.initStandardObjects();
-            ScriptApi api = new ScriptApi(context) {
+            ScriptApi api = new ScriptApi(context, scriptId) {
                 @Override
                 public void log(String message) {
                     if (captured.length() > 0) captured.append('\n');
@@ -213,6 +240,22 @@ public final class ScriptEngine {
                 }
             }
             ScriptableObject.putProperty(ctxObj, "sharedFiles", sharedFilesArr);
+
+            if (settingsOnly) {
+                Object settingsObj = scope.get("settings", scope);
+                if (!(settingsObj instanceof org.mozilla.javascript.Function)) {
+                    throw new IllegalStateException("脚本未定义设置函数: function settings(ctx) { ... }");
+                }
+                org.mozilla.javascript.Function settingsFn = (org.mozilla.javascript.Function) settingsObj;
+                Object ret = settingsFn.call(rhino, scope, scope, new Object[]{ctxObj});
+                res.ok = true;
+                if (ret != null && ret != org.mozilla.javascript.Context.getUndefinedValue()) {
+                    if (captured.length() > 0) captured.append('\n');
+                    captured.append("=> ").append(org.mozilla.javascript.Context.toString(ret));
+                }
+                res.output = captured.toString();
+                return res;
+            }
 
             // Optional one-time `init(ctx)` lifecycle: runs once per script code hash (or on manual init).
             Object initObj = scope.get("init", scope);

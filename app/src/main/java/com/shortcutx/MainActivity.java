@@ -101,6 +101,7 @@ public class MainActivity extends Activity {
 
         mApi = new ScriptApi(this);
         ScriptStore.ensureSeeded(this);
+        ScriptStore.syncShareShortcuts(this);
         checkRootAsync();
 
         FrameLayout root = new FrameLayout(this);

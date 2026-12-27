@@ -221,7 +221,10 @@ public final class ScriptsTabRenderer {
         List<String> opts = new ArrayList<>();
         opts.add("编辑");
         opts.add("运行");
+        if (ScriptStore.hasSettingsFunction(item.code)) opts.add("脚本设置");
         if (ScriptStore.hasInitFunction(item.code)) opts.add("执行初始化");
+        final boolean shareEnabled = ScriptStore.isShareEnabled(activity, item.id);
+        opts.add(shareEnabled ? "移除分享入口" : "设为分享入口");
         final boolean hasSource = !TextUtils.isEmpty(item.sourceUrl);
         if (hasSource) opts.add("更新远程脚本");
         if (!item.builtIn) opts.add("删除");
@@ -234,6 +237,16 @@ public final class ScriptsTabRenderer {
             } else if ("运行".equals(choice)) {
                 Toast.makeText(activity, "正在运行", Toast.LENGTH_SHORT).show();
                 ScriptEngine.executeAsync(activity, "manual_test", item.id);
+            } else if ("脚本设置".equals(choice)) {
+                ScriptEngine.runSettingsAsync(activity, item.id, res -> activity.runOnUiThread(() -> {
+                    if (!res.ok && res.error != null) {
+                        Toast.makeText(activity, "设置执行失败: " + res.error, Toast.LENGTH_SHORT).show();
+                    }
+                }));
+            } else if ("设为分享入口".equals(choice) || "移除分享入口".equals(choice)) {
+                boolean next = !shareEnabled;
+                ScriptStore.setShareEnabled(activity, item.id, next);
+                Toast.makeText(activity, next ? "已加入系统分享面板" : "已从系统分享面板移除", Toast.LENGTH_SHORT).show();
             } else if ("执行初始化".equals(choice)) {
                 Toast.makeText(activity, "正在初始化", Toast.LENGTH_SHORT).show();
                 ScriptEngine.runInitAsync(activity, item.id, res -> activity.runOnUiThread(() ->

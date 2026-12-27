@@ -65,15 +65,31 @@ public class ScriptApi {
     /** openAiChat 失败时返回的统一前缀，调用方据此区分错误信息与模型输出。 */
     public static final String AI_ERROR_PREFIX = "【AI错误】";
     private static final String PREF_KV = "shortcutx_kv";
+    public static final String PREF_KV_PREFIX = "shortcutx_kv_";
     private static final String NOTIF_CHANNEL_ID = "shortcutx_script_notif";
     private static final AtomicBoolean sTorchState = new AtomicBoolean(false);
     private static final AtomicInteger sNotifSeq = new AtomicInteger(100);
 
     private final Context mContext;
+    private final String mScriptId;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
 
     public ScriptApi(Context context) {
+        this(context, null);
+    }
+
+    public ScriptApi(Context context, String scriptId) {
         this.mContext = context.getApplicationContext();
+        this.mScriptId = (scriptId == null || scriptId.trim().isEmpty()) ? null : scriptId.trim();
+    }
+
+    public String getScriptId() {
+        return mScriptId == null ? "" : mScriptId;
+    }
+
+    private SharedPreferences kvPrefs() {
+        String name = (mScriptId != null) ? (PREF_KV_PREFIX + mScriptId) : PREF_KV;
+        return mContext.getSharedPreferences(name, Context.MODE_PRIVATE);
     }
 
     // =========================================================================
@@ -1484,13 +1500,27 @@ public class ScriptApi {
     }
 
     public String storeGet(String key, String defaultValue) {
-        SharedPreferences prefs = mContext.getSharedPreferences(PREF_KV, Context.MODE_PRIVATE);
-        return prefs.getString(key, defaultValue);
+        return kvPrefs().getString(key, defaultValue);
     }
 
     public void storeSet(String key, String value) {
-        SharedPreferences prefs = mContext.getSharedPreferences(PREF_KV, Context.MODE_PRIVATE);
-        prefs.edit().putString(key, value).apply();
+        kvPrefs().edit().putString(key, value).apply();
+    }
+
+    public void storeRemove(String key) {
+        kvPrefs().edit().remove(key).apply();
+    }
+
+    public void storeClear() {
+        kvPrefs().edit().clear().apply();
+    }
+
+    public String storeKeys() {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        for (String k : kvPrefs().getAll().keySet()) {
+            arr.put(k);
+        }
+        return arr.toString();
     }
 
     public String readFile(String path) {
