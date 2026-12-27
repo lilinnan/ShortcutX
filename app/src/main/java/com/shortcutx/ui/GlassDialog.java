@@ -59,20 +59,20 @@ public final class GlassDialog {
         card.setBackground(UiKit.glassSurface(ctx,
                 light ? 0xF5FFFFFF : 0xF21C1E22,
                 light ? 0xEEF5F6F8 : 0xF215171A,
-                ThemeManager.cardStroke(light), 18));
-        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 18));
+                ThemeManager.cardStroke(light), 22));
+        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 22));
 
         if (!TextUtils.isEmpty(title)) {
             TextView t = new TextView(ctx);
             t.setText(title);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            t.setTextColor(ThemeManager.textMuted(light));
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 16), UiKit.dp(ctx, 20), UiKit.dp(ctx, 12));
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextColor(ThemeManager.textPrimary(light));
+            t.setGravity(Gravity.START);
+            t.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 20), UiKit.dp(ctx, 20), UiKit.dp(ctx, 10));
             t.setMaxLines(2);
             t.setEllipsize(TextUtils.TruncateAt.END);
             card.addView(t);
-            card.addView(hairline(ctx, light));
         }
 
         LinearLayout list = new LinearLayout(ctx);
@@ -85,11 +85,11 @@ public final class GlassDialog {
 
             TextView row = new TextView(ctx);
             row.setText(label);
-            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             row.setTextColor(destructive ? ThemeManager.DANGER : ThemeManager.textPrimary(light));
-            row.setGravity(Gravity.CENTER);
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             row.setLineSpacing(UiKit.dp(ctx, 2), 1f);
-            row.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 15), UiKit.dp(ctx, 20), UiKit.dp(ctx, 15));
+            row.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 14), UiKit.dp(ctx, 20), UiKit.dp(ctx, 14));
             UiKit.applyPressEffect(row, light);
             row.setOnClickListener(v -> {
                 dialog.dismiss();
@@ -108,13 +108,15 @@ public final class GlassDialog {
             card.addView(list);
         }
 
-        card.addView(hairline(ctx, light));
-        TextView cancelBtn = makeModalBtn(ctx, "取消", ThemeManager.textSecondary(light), false, light);
+        LinearLayout footer = makePillFooter(ctx);
+        TextView cancelBtn = makePillBtn(ctx, "取消", false, false, light);
         cancelBtn.setOnClickListener(v -> {
             dialog.dismiss();
             if (onCancel != null) onCancel.run();
         });
-        card.addView(cancelBtn);
+        footer.addView(cancelBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 44)));
+        card.addView(footer);
 
         wrapper.addView(card, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -153,18 +155,18 @@ public final class GlassDialog {
         card.setBackground(UiKit.glassSurface(ctx,
                 light ? 0xF5FFFFFF : 0xF21C1E22,
                 light ? 0xEEF5F6F8 : 0xF215171A,
-                ThemeManager.cardStroke(light), 18));
-        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 18));
+                ThemeManager.cardStroke(light), 22));
+        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 22));
 
         if (!TextUtils.isEmpty(title)) {
             TextView t = new TextView(ctx);
             t.setText(title);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
             t.setTypeface(Typeface.DEFAULT_BOLD);
             t.setTextColor(ThemeManager.textPrimary(light));
-            t.setGravity(Gravity.CENTER);
+            t.setGravity(Gravity.START);
             t.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 20), UiKit.dp(ctx, 20),
-                    TextUtils.isEmpty(message) ? UiKit.dp(ctx, 18) : UiKit.dp(ctx, 8));
+                    TextUtils.isEmpty(message) ? UiKit.dp(ctx, 8) : UiKit.dp(ctx, 6));
             card.addView(t);
         }
 
@@ -173,35 +175,29 @@ public final class GlassDialog {
             m.setText(message);
             m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             m.setTextColor(ThemeManager.textSecondary(light));
-            m.setGravity(Gravity.CENTER);
+            m.setGravity(Gravity.START);
             m.setLineSpacing(UiKit.dp(ctx, 3), 1f);
             m.setPadding(UiKit.dp(ctx, 20), TextUtils.isEmpty(title) ? UiKit.dp(ctx, 20) : 0,
-                    UiKit.dp(ctx, 20), UiKit.dp(ctx, 20));
+                    UiKit.dp(ctx, 20), UiKit.dp(ctx, 8));
             card.addView(m);
         }
 
-        card.addView(hairline(ctx, light));
-
-        LinearLayout btnRow = new LinearLayout(ctx);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        TextView cancelBtn = makeModalBtn(ctx, "取消", ThemeManager.textSecondary(light), false, light);
+        LinearLayout btnRow = makePillFooter(ctx);
+        TextView cancelBtn = makePillBtn(ctx, "取消", false, false, light);
         cancelBtn.setOnClickListener(v -> {
             dialog.dismiss();
             if (onCancel != null) onCancel.run();
         });
-        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f);
+        cLp.setMargins(0, 0, UiKit.dp(ctx, 10), 0);
+        btnRow.addView(cancelBtn, cLp);
 
-        View vSep = new View(ctx);
-        vSep.setBackgroundColor(ThemeManager.divider(light));
-        btnRow.addView(vSep, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView okBtn = makeModalBtn(ctx, okText, destructive ? ThemeManager.DANGER : ThemeManager.accent(light), true, light);
+        TextView okBtn = makePillBtn(ctx, okText, true, destructive, light);
         okBtn.setOnClickListener(v -> {
             dialog.dismiss();
             if (onOk != null) onOk.run();
         });
-        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f));
 
         card.addView(btnRow);
         wrapper.addView(card);
@@ -232,16 +228,16 @@ public final class GlassDialog {
         card.setBackground(UiKit.glassSurface(ctx,
                 light ? 0xF5FFFFFF : 0xF21C1E22,
                 light ? 0xEEF5F6F8 : 0xF215171A,
-                ThemeManager.cardStroke(light), 18));
-        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 18));
+                ThemeManager.cardStroke(light), 22));
+        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 22));
 
         TextView t = new TextView(ctx);
         t.setText(title);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setTextColor(ThemeManager.textPrimary(light));
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 18), UiKit.dp(ctx, 20), UiKit.dp(ctx, 14));
+        t.setGravity(Gravity.START);
+        t.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 20), UiKit.dp(ctx, 20), UiKit.dp(ctx, 12));
         card.addView(t);
 
         final EditText input = new EditText(ctx);
@@ -261,29 +257,23 @@ public final class GlassDialog {
         }
         LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        inLp.setMargins(UiKit.dp(ctx, 18), 0, UiKit.dp(ctx, 18), UiKit.dp(ctx, 18));
+        inLp.setMargins(UiKit.dp(ctx, 18), 0, UiKit.dp(ctx, 18), UiKit.dp(ctx, 6));
         card.addView(input, inLp);
 
-        card.addView(hairline(ctx, light));
-
-        LinearLayout btnRow = new LinearLayout(ctx);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        TextView cancelBtn = makeModalBtn(ctx, "取消", ThemeManager.textSecondary(light), false, light);
+        LinearLayout btnRow = makePillFooter(ctx);
+        TextView cancelBtn = makePillBtn(ctx, "取消", false, false, light);
         cancelBtn.setOnClickListener(v -> dialog.dismiss());
-        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f);
+        cLp.setMargins(0, 0, UiKit.dp(ctx, 10), 0);
+        btnRow.addView(cancelBtn, cLp);
 
-        View vSep = new View(ctx);
-        vSep.setBackgroundColor(ThemeManager.divider(light));
-        btnRow.addView(vSep, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView okBtn = makeModalBtn(ctx, okText, ThemeManager.accent(light), true, light);
+        TextView okBtn = makePillBtn(ctx, okText, true, false, light);
         okBtn.setOnClickListener(v -> {
             String val = input.getText().toString().trim();
             dialog.dismiss();
             if (onText != null) onText.onText(val);
         });
-        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(ctx, 44), 1f));
 
         card.addView(btnRow);
         wrapper.addView(card);
@@ -466,6 +456,40 @@ public final class GlassDialog {
         lp.setMargins(m, 0, m, 0);
         v.setLayoutParams(lp);
         return v;
+    }
+
+    private static LinearLayout makePillFooter(Context ctx) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 12), UiKit.dp(ctx, 16), UiKit.dp(ctx, 16));
+        return row;
+    }
+
+    private static TextView makePillBtn(Context ctx, String text, boolean primary, boolean destructive, boolean light) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.setGravity(Gravity.CENTER);
+        int bgColor;
+        int fgColor;
+        if (primary && destructive) {
+            bgColor = ThemeManager.DANGER;
+            fgColor = 0xFFFFFFFF;
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+        } else if (primary) {
+            bgColor = ThemeManager.WECHAT_GREEN;
+            fgColor = 0xFFFFFFFF;
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            bgColor = light ? 0x0F000000 : 0x1AFFFFFF;
+            fgColor = ThemeManager.textPrimary(light);
+        }
+        tv.setTextColor(fgColor);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(UiKit.dp(ctx, 12));
+        bg.setColor(bgColor);
+        UiKit.applyPressEffect(tv, bg, light, 12);
+        return tv;
     }
 
     private static TextView makeModalBtn(Context ctx, String text, int color, boolean bold, boolean light) {

@@ -503,21 +503,14 @@ public class OverlayDialogActivity extends Activity {
     private void buildSimpleDialogContent(String mode, String title, String message, String[] items) {
         TextView titleView = new TextView(this);
         titleView.setText(title == null || title.isEmpty() ? "ShortcutX" : title);
-        if (MODE_CHOOSE.equals(mode)) {
-            titleView.setTextColor(ThemeManager.textMuted(mLight));
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 16), UiKit.dp(this, 20), UiKit.dp(this, 12));
-        } else {
-            titleView.setTextColor(ThemeManager.textPrimary(mLight));
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-            titleView.setTypeface(Typeface.DEFAULT_BOLD);
-            titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 12));
-        }
-        titleView.setGravity(Gravity.CENTER);
+        titleView.setTextColor(ThemeManager.textPrimary(mLight));
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setGravity(Gravity.START);
+        titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 10));
         mCard.addView(titleView);
 
         if (MODE_CHOOSE.equals(mode) && items != null) {
-            mCard.addView(fullDivider());
             ScrollView scroll = new ScrollView(this);
             scroll.setVerticalScrollBarEnabled(false);
             LinearLayout list = new LinearLayout(this);
@@ -529,9 +522,9 @@ public class OverlayDialogActivity extends Activity {
                 TextView row = new TextView(this);
                 row.setText(items[i]);
                 row.setTextColor(ThemeManager.textPrimary(mLight));
-                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-                row.setGravity(Gravity.CENTER);
-                row.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 15), UiKit.dp(this, 20), UiKit.dp(this, 15));
+                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                row.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 14), UiKit.dp(this, 20), UiKit.dp(this, 14));
                 UiKit.applyPressEffect(row, mLight);
                 row.setOnClickListener(v -> finishWithAnimation(idx));
                 list.addView(row);
@@ -541,29 +534,30 @@ public class OverlayDialogActivity extends Activity {
             mCard.addView(scroll, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, items.length > 7 ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            mCard.addView(fullDivider());
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+            LinearLayout footer = makePillFooter();
+            TextView cancelBtn = makePillAction("取消", false, false);
             cancelBtn.setOnClickListener(v -> finishWithAnimation(-1));
-            mCard.addView(cancelBtn);
+            footer.addView(cancelBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 44)));
+            mCard.addView(footer);
         } else if (MODE_CONFIRM.equals(mode)) {
             TextView msgView = new TextView(this);
             msgView.setText(message == null ? "" : message);
             msgView.setTextColor(ThemeManager.textSecondary(mLight));
             msgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            msgView.setGravity(Gravity.CENTER);
-            msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 18));
+            msgView.setGravity(Gravity.START);
+            msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 8));
             mCard.addView(msgView);
 
-            mCard.addView(fullDivider());
-            LinearLayout btnRow = new LinearLayout(this);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+            LinearLayout btnRow = makePillFooter();
+            TextView cancelBtn = makePillAction("取消", false, false);
             cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
-            btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            btnRow.addView(verticalDivider());
-            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+            cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+            btnRow.addView(cancelBtn, cLp);
+            TextView okBtn = makePillAction("确定", true, false);
             okBtn.setOnClickListener(v -> finishWithAnimation(1));
-            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
             mCard.addView(btnRow);
         } else if (MODE_PROMPT.equals(mode)) {
             final EditText input = makeStyledInput(
@@ -572,19 +566,18 @@ public class OverlayDialogActivity extends Activity {
                     false, false, false);
             LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            inLp.setMargins(UiKit.dp(this, 18), 0, UiKit.dp(this, 18), UiKit.dp(this, 16));
+            inLp.setMargins(UiKit.dp(this, 18), 0, UiKit.dp(this, 18), UiKit.dp(this, 6));
             mCard.addView(input, inLp);
 
-            mCard.addView(fullDivider());
-            LinearLayout btnRow = new LinearLayout(this);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+            LinearLayout btnRow = makePillFooter();
+            TextView cancelBtn = makePillAction("取消", false, false);
             cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
-            btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            btnRow.addView(verticalDivider());
-            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+            cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+            btnRow.addView(cancelBtn, cLp);
+            TextView okBtn = makePillAction("确定", true, false);
             okBtn.setOnClickListener(v -> finishWithAnimation(1, input.getText().toString()));
-            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
             mCard.addView(btnRow);
         } else {
             ScrollView msgScroll = new ScrollView(this);
@@ -593,15 +586,17 @@ public class OverlayDialogActivity extends Activity {
             msgView.setTextColor(ThemeManager.textSecondary(mLight));
             msgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             msgView.setLineSpacing(UiKit.dp(this, 3), 1f);
-            msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 18));
+            msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 8));
             msgScroll.addView(msgView);
             mCard.addView(msgScroll, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            mCard.addView(fullDivider());
-            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+            LinearLayout footer = makePillFooter();
+            TextView okBtn = makePillAction("确定", true, false);
             okBtn.setOnClickListener(v -> finishWithAnimation(0));
-            mCard.addView(okBtn);
+            footer.addView(okBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 44)));
+            mCard.addView(footer);
         }
     }
 
@@ -1116,6 +1111,7 @@ public class OverlayDialogActivity extends Activity {
 
     private void renderTreeFooter(boolean confirmMode, MenuNode node, final Runnable onConfirm) {
         mTreeFooter.removeAllViews();
+        mTreeFooter.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 10), UiKit.dp(this, 16), UiKit.dp(this, 16));
         final String cancelAction = resolveCancelAction(node);
         final String cancelLabel = (node != null && !TextUtils.isEmpty(node.cancelText))
                 ? node.cancelText
@@ -1126,7 +1122,7 @@ public class OverlayDialogActivity extends Activity {
             final String okLabel = (node != null && !TextUtils.isEmpty(node.confirmText))
                     ? node.confirmText : "确定";
             if (showCancel) {
-                TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
+                TextView cancelBtn = makePillAction(cancelLabel, false, false);
                 cancelBtn.setOnClickListener(v -> {
                     hideKeyboard(mActiveTreeInput);
                     if ("back".equals(cancelAction)) {
@@ -1137,18 +1133,14 @@ public class OverlayDialogActivity extends Activity {
                         finishWithAnimation(-1, null);
                     }
                 });
-                mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                mTreeFooter.addView(verticalDivider());
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+                cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+                mTreeFooter.addView(cancelBtn, cLp);
             }
             final boolean disabled = node != null && node.confirmDisabled;
             final String disabledReason = (node != null && !TextUtils.isEmpty(node.confirmDisabledReason))
                     ? node.confirmDisabledReason : "";
-            TextView okBtn = makeModalAction(
-                    okLabel,
-                    disabled ? ThemeManager.textMuted(mLight) : ThemeManager.accent(mLight),
-                    !disabled
-            );
-            okBtn.setAlpha(disabled ? 0.55f : 1f);
+            TextView okBtn = makePillAction(okLabel, true, disabled);
             okBtn.setOnClickListener(v -> {
                 if (disabled) {
                     if (!disabledReason.isEmpty()) {
@@ -1161,10 +1153,10 @@ public class OverlayDialogActivity extends Activity {
             });
             mTreeFooter.addView(okBtn, new LinearLayout.LayoutParams(
                     showCancel ? 0 : ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    UiKit.dp(this, 44),
                     showCancel ? 1f : 0f));
         } else if (showCancel) {
-            TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
+            TextView cancelBtn = makePillAction(cancelLabel, false, false);
             cancelBtn.setOnClickListener(v -> {
                 if ("back".equals(cancelAction)) {
                     popTreeLevel("button");
@@ -1175,7 +1167,7 @@ public class OverlayDialogActivity extends Activity {
                 }
             });
             mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 44)));
         }
     }
 
@@ -2405,6 +2397,37 @@ public class OverlayDialogActivity extends Activity {
         v.setBackgroundColor(ThemeManager.divider(mLight));
         v.setLayoutParams(new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
         return v;
+    }
+
+    private LinearLayout makePillFooter() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 12), UiKit.dp(this, 16), UiKit.dp(this, 16));
+        return row;
+    }
+
+    private TextView makePillAction(String text, boolean primary, boolean disabled) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.setGravity(Gravity.CENTER);
+        int bgColor;
+        int fgColor;
+        if (primary) {
+            bgColor = ThemeManager.WECHAT_GREEN;
+            fgColor = 0xFFFFFFFF;
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            bgColor = mLight ? 0x0F000000 : 0x1AFFFFFF;
+            fgColor = ThemeManager.textPrimary(mLight);
+        }
+        tv.setTextColor(fgColor);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(UiKit.dp(this, 12));
+        bg.setColor(bgColor);
+        UiKit.applyPressEffect(tv, bg, mLight, 12);
+        tv.setAlpha(disabled ? 0.42f : 1f);
+        return tv;
     }
 
     private TextView makeModalAction(String text, int color, boolean bold) {

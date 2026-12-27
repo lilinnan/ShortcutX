@@ -644,30 +644,26 @@ public class MainActivity extends Activity {
         card.setBackground(UiKit.glassSurface(this,
                 light ? 0xF5FFFFFF : 0xF21C1E22,
                 light ? 0xEEF5F6F8 : 0xF215171A,
-                ThemeManager.cardStroke(light), 18));
-        UiKit.applyRoundedOutline(card, UiKit.dp(this, 18));
+                ThemeManager.cardStroke(light), 22));
+        UiKit.applyRoundedOutline(card, UiKit.dp(this, 22));
 
         // Header
         TextView title = new TextView(this);
         title.setText("Frida 扩展脚本");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         title.setTextColor(ThemeManager.textPrimary(light));
-        title.setGravity(Gravity.CENTER);
-        title.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 16), UiKit.dp(this, 18), UiKit.dp(this, 4));
+        title.setGravity(Gravity.START);
+        title.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 20), UiKit.dp(this, 2));
         card.addView(title);
 
         TextView subTitle = new TextView(this);
         subTitle.setText(script.name);
-        subTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subTitle.setTextColor(ThemeManager.textMuted(light));
-        subTitle.setGravity(Gravity.CENTER);
-        subTitle.setPadding(UiKit.dp(this, 18), 0, UiKit.dp(this, 18), UiKit.dp(this, 14));
+        subTitle.setGravity(Gravity.START);
+        subTitle.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 10));
         card.addView(subTitle);
-
-        View topDiv = new View(this);
-        topDiv.setBackgroundColor(ThemeManager.divider(light));
-        card.addView(topDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -787,35 +783,34 @@ public class MainActivity extends Activity {
             card.addView(list);
         }
 
-        View botDiv = new View(this);
-        botDiv.setBackgroundColor(ThemeManager.divider(light));
-        card.addView(botDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
-
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 12), UiKit.dp(this, 16), UiKit.dp(this, 16));
 
         TextView cancelBtn = new TextView(this);
         cancelBtn.setText("取消");
         cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        cancelBtn.setTextColor(ThemeManager.textSecondary(light));
+        cancelBtn.setTextColor(ThemeManager.textPrimary(light));
         cancelBtn.setGravity(Gravity.CENTER);
-        cancelBtn.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14));
-        UiKit.applyPressEffect(cancelBtn, light);
+        android.graphics.drawable.GradientDrawable cancelBg = new android.graphics.drawable.GradientDrawable();
+        cancelBg.setCornerRadius(UiKit.dp(this, 12));
+        cancelBg.setColor(light ? 0x0F000000 : 0x1AFFFFFF);
+        UiKit.applyPressEffect(cancelBtn, cancelBg, light, 12);
         cancelBtn.setOnClickListener(v -> dialog.dismiss());
-        footer.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        View vDiv = new View(this);
-        vDiv.setBackgroundColor(ThemeManager.divider(light));
-        footer.addView(vDiv, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+        cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+        footer.addView(cancelBtn, cLp);
 
         TextView addBtn = new TextView(this);
         addBtn.setText("添加应用");
         addBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         addBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        addBtn.setTextColor(ThemeManager.accent(light));
+        addBtn.setTextColor(0xFFFFFFFF);
         addBtn.setGravity(Gravity.CENTER);
-        addBtn.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14));
-        UiKit.applyPressEffect(addBtn, light);
+        android.graphics.drawable.GradientDrawable addBg = new android.graphics.drawable.GradientDrawable();
+        addBg.setCornerRadius(UiKit.dp(this, 12));
+        addBg.setColor(ThemeManager.WECHAT_GREEN);
+        UiKit.applyPressEffect(addBtn, addBg, light, 12);
         addBtn.setOnClickListener(v -> {
             dialog.dismiss();
             mPendingFridaOwnerScriptId = ownerId;
@@ -823,7 +818,7 @@ public class MainActivity extends Activity {
             picker.putExtra(AppPickerActivity.EXTRA_APP_ONLY, true);
             startActivityForResult(picker, REQ_PICK_FRIDA_APP);
         });
-        footer.addView(addBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        footer.addView(addBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
 
         card.addView(footer);
         wrapper.addView(card);
