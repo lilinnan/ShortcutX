@@ -2713,7 +2713,11 @@ public class ScriptApi {
                 return out.toString();
             }
             if (jsCode == null) jsCode = "";
-            FridaStore.setScript(mContext, pkg, jsCode);
+            if (mScriptId != null) {
+                FridaStore.setScriptForOwner(mContext, mScriptId, pkg, jsCode);
+            } else {
+                FridaStore.setScript(mContext, pkg, jsCode);
+            }
             out.put("ok", true);
             out.put("pkg", pkg);
             out.put("scriptLength", jsCode.length());
@@ -2732,7 +2736,13 @@ public class ScriptApi {
     public String fridaGetScript(String packageName) {
         JSONObject out = new JSONObject();
         try {
-            String script = packageName == null ? null : FridaStore.getScript(mContext, packageName.trim());
+            String script = null;
+            if (packageName != null) {
+                String pkg = packageName.trim();
+                script = mScriptId != null
+                        ? FridaStore.getScriptForOwner(mContext, mScriptId, pkg)
+                        : FridaStore.getScript(mContext, pkg);
+            }
             out.put("ok", true);
             out.put("pkg", packageName);
             out.put("configured", script != null);
@@ -2751,7 +2761,13 @@ public class ScriptApi {
     public String fridaRemoveScript(String packageName) {
         JSONObject out = new JSONObject();
         try {
-            boolean removed = packageName != null && FridaStore.removeScript(mContext, packageName.trim());
+            boolean removed = false;
+            if (packageName != null) {
+                String pkg = packageName.trim();
+                removed = mScriptId != null
+                        ? FridaStore.removeScriptForOwner(mContext, mScriptId, pkg)
+                        : FridaStore.removeScript(mContext, pkg);
+            }
             out.put("ok", true);
             out.put("pkg", packageName);
             out.put("removed", removed);
@@ -2775,18 +2791,28 @@ public class ScriptApi {
         return FridaHub.listJson(mContext);
     }
 
+    private String scopedFridaMethod(String method) {
+        if (method == null) return "";
+        String m = method.trim();
+        if (mScriptId == null || mScriptId.isEmpty() || m.startsWith("__")) {
+            return m;
+        }
+        String prefix = mScriptId + "_";
+        return m.startsWith(prefix) ? m : (prefix + m);
+    }
+
     /** 调用目标 App 内注册的处理函数（无参数，默认超时 5 秒）。返回 JSON: {id, ok, result|error} */
     public String fridaCall(String packageName, String method) {
-        return FridaHub.call(mContext, packageName, method, "[]", 0);
+        return FridaHub.call(mContext, packageName, scopedFridaMethod(method), "[]", 0);
     }
 
     /** 调用目标 App 内注册的处理函数，argsJson 为 JSON 数组字符串。返回 JSON。 */
     public String fridaCall(String packageName, String method, String argsJson) {
-        return FridaHub.call(mContext, packageName, method, argsJson, 0);
+        return FridaHub.call(mContext, packageName, scopedFridaMethod(method), argsJson, 0);
     }
 
     /** 调用目标 App 内注册的处理函数并指定超时（毫秒）。返回 JSON。 */
     public String fridaCall(String packageName, String method, String argsJson, int timeoutMs) {
-        return FridaHub.call(mContext, packageName, method, argsJson, timeoutMs);
+        return FridaHub.call(mContext, packageName, scopedFridaMethod(method), argsJson, timeoutMs);
     }
 }

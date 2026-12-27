@@ -46,12 +46,14 @@ public class ScriptEditorActivity extends Activity {
     public static final String EXTRA_SCRIPT_ID = "script_id";
     public static final String EXTRA_ERROR_LINE = "error_line";
     public static final String EXTRA_FRIDA_PKG = "frida_pkg";
+    public static final String EXTRA_FRIDA_OWNER_SCRIPT_ID = "frida_owner_script_id";
     private static final int REQ_EXPORT_JS = 2001;
     private static final int REQ_AI_EDIT = 2002;
 
     private boolean mLight;
     private String mScriptId;
     private String mFridaPkg;
+    private String mFridaOwnerScriptId;
     private String mSourceUrl = "";
     private boolean mIsBuiltIn;
     private boolean mIsNew;
@@ -71,14 +73,21 @@ public class ScriptEditorActivity extends Activity {
         if (fridaPkg != null && !fridaPkg.trim().isEmpty()) {
             mFridaPkg = fridaPkg.trim();
         }
+        String fridaOwner = getIntent().getStringExtra(EXTRA_FRIDA_OWNER_SCRIPT_ID);
+        if (fridaOwner != null && !fridaOwner.trim().isEmpty()) {
+            mFridaOwnerScriptId = fridaOwner.trim();
+        }
         String incomingId = getIntent().getStringExtra(EXTRA_SCRIPT_ID);
         int jumpLine = getIntent().getIntExtra(EXTRA_ERROR_LINE, -1);
         ScriptItem existing = (mFridaPkg == null && incomingId != null)
                 ? ScriptStore.findById(this, incomingId) : null;
         if (mFridaPkg != null) {
-            mScriptId = "frida_" + mFridaPkg;
+            mScriptId = mFridaOwnerScriptId != null ? mFridaOwnerScriptId : ("frida_" + mFridaPkg);
             mIsBuiltIn = false;
-            mIsNew = com.shortcutx.frida.FridaStore.getScript(this, mFridaPkg) == null;
+            String cur = mFridaOwnerScriptId != null
+                    ? com.shortcutx.frida.FridaStore.getScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg)
+                    : com.shortcutx.frida.FridaStore.getScript(this, mFridaPkg);
+            mIsNew = cur == null;
         } else if (existing != null) {
             mScriptId = existing.id;
             mIsBuiltIn = existing.builtIn;
@@ -111,12 +120,15 @@ public class ScriptEditorActivity extends Activity {
 
         String initialCode;
         if (mFridaPkg != null) {
-            String fridaCode = com.shortcutx.frida.FridaStore.getScript(this, mFridaPkg);
+            String fridaCode = mFridaOwnerScriptId != null
+                    ? com.shortcutx.frida.FridaStore.getScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg)
+                    : com.shortcutx.frida.FridaStore.getScript(this, mFridaPkg);
             if (fridaCode != null) {
                 initialCode = fridaCode;
             } else {
                 initialCode = "// Frida 扩展脚本 · 目标应用: " + mFridaPkg + "\n"
-                        + "// 使用 sxExport(name, fn) 暴露给 ShortcutX 脚本的 api.fridaCall 调用\n"
+                        + "// 仅对当前所属脚本生效，sxExport 导出的名称会自动隔离\n"
+                        + "// 所属脚本内直接调用: api.fridaCall(\"" + mFridaPkg + "\", \"ping\")\n"
                         + "\n"
                         + "sxExport(\"ping\", function () {\n"
                         + "    return \"pong\";\n"
@@ -313,7 +325,11 @@ public class ScriptEditorActivity extends Activity {
                 String choice = items[which];
                 if ("移除扩展脚本".equals(choice)) {
                     GlassDialog.showConfirm(this, "移除扩展脚本", "确定移除 " + mFridaPkg + " 的 Frida 扩展脚本？", "移除", true, () -> {
-                        com.shortcutx.frida.FridaStore.removeScript(this, mFridaPkg);
+                        if (mFridaOwnerScriptId != null) {
+                            com.shortcutx.frida.FridaStore.removeScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg);
+                        } else {
+                            com.shortcutx.frida.FridaStore.removeScript(this, mFridaPkg);
+                        }
                         Toast.makeText(this, "已移除", Toast.LENGTH_SHORT).show();
                         finish();
                     });
@@ -533,7 +549,11 @@ public class ScriptEditorActivity extends Activity {
         String code = mEditor.getText().toString();
         if (mFridaPkg != null) {
             try {
-                com.shortcutx.frida.FridaStore.setScript(this, mFridaPkg, code);
+                if (mFridaOwnerScriptId != null) {
+                    com.shortcutx.frida.FridaStore.setScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg, code);
+                } else {
+                    com.shortcutx.frida.FridaStore.setScript(this, mFridaPkg, code);
+                }
                 if (showToast) {
                     Toast.makeText(this, "已保存（重启目标 App 生效）", Toast.LENGTH_SHORT).show();
                 }

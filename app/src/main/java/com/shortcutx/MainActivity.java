@@ -74,6 +74,7 @@ public class MainActivity extends Activity {
     private boolean mLight = false;
     private int mCurrentTab = 0;
     private Boolean mRootGranted = null;
+    private String mPendingFridaOwnerScriptId = null;
 
     private AuroraBackgroundView mAurora;
     private BlurView mHeaderBlur;
@@ -618,7 +619,9 @@ public class MainActivity extends Activity {
     }
 
     public void openFridaExtensionManager(final ScriptItem script) {
-        final org.json.JSONArray apps = com.shortcutx.frida.FridaStore.listPackages(this);
+        if (script == null || script.id == null || script.id.isEmpty()) return;
+        final String ownerId = script.id;
+        final org.json.JSONArray apps = com.shortcutx.frida.FridaStore.listPackagesForOwner(this, ownerId);
         final java.util.List<String> labels = new java.util.ArrayList<>();
         final java.util.List<String> pkgs = new java.util.ArrayList<>();
         for (int i = 0; i < apps.length(); i++) {
@@ -638,21 +641,22 @@ public class MainActivity extends Activity {
             }
         }
         labels.add("+ 添加目标应用");
-        final String title = script == null ? "Frida 扩展脚本" : ("Frida 扩展 · " + script.name);
-        GlassDialog.showMenu(this, title, labels.toArray(new String[0]), which -> {
+        GlassDialog.showMenu(this, "Frida 扩展 · " + script.name, labels.toArray(new String[0]), which -> {
             if (which == pkgs.size()) {
+                mPendingFridaOwnerScriptId = ownerId;
                 Intent picker = new Intent(this, AppPickerActivity.class);
                 picker.putExtra(AppPickerActivity.EXTRA_APP_ONLY, true);
                 startActivityForResult(picker, REQ_PICK_FRIDA_APP);
             } else {
-                editFridaExtensionScript(pkgs.get(which));
+                editFridaExtensionScript(ownerId, pkgs.get(which));
             }
         });
     }
 
-    public void editFridaExtensionScript(final String pkg) {
-        if (pkg == null || pkg.trim().isEmpty()) return;
+    public void editFridaExtensionScript(final String ownerScriptId, final String pkg) {
+        if (ownerScriptId == null || ownerScriptId.trim().isEmpty() || pkg == null || pkg.trim().isEmpty()) return;
         Intent intent = new Intent(this, ScriptEditorActivity.class);
+        intent.putExtra(ScriptEditorActivity.EXTRA_FRIDA_OWNER_SCRIPT_ID, ownerScriptId.trim());
         intent.putExtra(ScriptEditorActivity.EXTRA_FRIDA_PKG, pkg.trim());
         startActivity(intent);
     }
@@ -663,10 +667,12 @@ public class MainActivity extends Activity {
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode == REQ_PICK_FRIDA_APP) {
             String raw = data.getStringExtra(AppPickerActivity.EXTRA_RESULT_KEY);
-            if (raw != null && !raw.trim().isEmpty()) {
+            String ownerId = mPendingFridaOwnerScriptId;
+            mPendingFridaOwnerScriptId = null;
+            if (raw != null && !raw.trim().isEmpty() && ownerId != null && !ownerId.isEmpty()) {
                 int slash = raw.indexOf('/');
                 String pkg = slash > 0 ? raw.substring(0, slash) : raw.trim();
-                editFridaExtensionScript(pkg);
+                editFridaExtensionScript(ownerId, pkg);
             }
             return;
         }
