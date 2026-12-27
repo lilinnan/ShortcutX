@@ -304,6 +304,7 @@ public class OverlayDialogActivity extends Activity {
         public String rightColor;
         public boolean rightBold = false;
         public boolean rightItalic = false;
+        public boolean checked = false;
         public double min = 0;
         public double max = 100;
         public double step = 1;
@@ -1228,13 +1229,18 @@ public class OverlayDialogActivity extends Activity {
                 }
 
                 String rightPreview = buildRightPreview(node);
+                int rightColor = ThemeManager.textMuted(mLight);
+                if (node.checked && (rightPreview == null || rightPreview.isEmpty())) {
+                    rightPreview = "✓";
+                    rightColor = ThemeManager.accent(mLight);
+                }
                 boolean showArrow = hasSub || node.isInteractiveLeaf();
                 LinearLayout row = UiKit.makeListRow(
                         this, mLight,
                         node.title == null ? "" : node.title,
                         node.subtitle,
                         rightPreview,
-                        ThemeManager.textMuted(mLight),
+                        rightColor,
                         showArrow
                 );
                 applyNodeRichStyles(row, node);

@@ -406,6 +406,7 @@ public class ScriptApi {
             n.rightColor = o.optString("rightColor", "");
             n.rightBold = o.optBoolean("rightBold", false);
             n.rightItalic = o.optBoolean("rightItalic", false);
+            n.checked = o.optBoolean("checked", false);
             n.type = normalizeNodeType(o.optString("type", ""), o.optBoolean("input", false));
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
@@ -470,6 +471,7 @@ public class ScriptApi {
             n.rightColor = jsPropString(s, "rightColor");
             n.rightBold = jsPropBool(s, "rightBold", false);
             n.rightItalic = jsPropBool(s, "rightItalic", false);
+            n.checked = jsPropBool(s, "checked", false);
             n.type = normalizeNodeType(jsPropString(s, "type"), jsPropBool(s, "input", false));
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
