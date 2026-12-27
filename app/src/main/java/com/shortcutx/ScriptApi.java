@@ -231,17 +231,23 @@ public class ScriptApi {
         OverlayDialogActivity.MenuNode rootOpts = parseRootMenuOptions(title, rawOptions);
         String reqId = "m_" + System.nanoTime();
         OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.registerMenu(reqId, roots, rootOpts);
-        String safeTitle = (title == null ? "请选择" : title).replace("'", "'\\''");
-        String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
-                + " -f 0x18080000"
-                + " --es mode " + OverlayDialogActivity.MODE_TREE_MENU
-                + " --es req_id '" + reqId + "'"
-                + " --es title '" + safeTitle + "'");
-        if (out.contains("Error")) {
-            OverlayDialogActivity.finishResult(reqId, -1, null);
-            log("menu 弹窗启动失败: " + out);
-            toast("弹窗启动失败");
-            return "";
+
+        // If a keepOpen popup is already alive, update & re-arm it in-place with zero relaunch/flicker
+        boolean rearmed = rootOpts != null && rootOpts.keepOpen
+                && OverlayDialogActivity.rearmActiveMenu(reqId, title, roots, rootOpts);
+        if (!rearmed) {
+            String safeTitle = (title == null ? "请选择" : title).replace("'", "'\\''");
+            String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
+                    + " -f 0x18080000"
+                    + " --es mode " + OverlayDialogActivity.MODE_TREE_MENU
+                    + " --es req_id '" + reqId + "'"
+                    + " --es title '" + safeTitle + "'");
+            if (out.contains("Error")) {
+                OverlayDialogActivity.finishResult(reqId, -1, null);
+                log("menu 弹窗启动失败: " + out);
+                toast("弹窗启动失败");
+                return "";
+            }
         }
         try {
             pending.latch.await(180, TimeUnit.SECONDS);
@@ -273,6 +279,9 @@ public class ScriptApi {
                 n.confirmText = o.optString("confirmText", "");
                 n.cancelText = o.optString("cancelText", "");
                 n.confirmDisabled = o.optBoolean("confirmDisabled", false);
+                n.confirmDisabledReason = o.optString("confirmDisabledReason", "");
+                n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
+                n.keepOpen = o.optBoolean("keepOpen", false);
                 n.onCancel = o.optString("onCancel", "close");
                 n.onConfirm = o.optString("onConfirm", "close");
                 n.value = firstNonEmpty(o.optString("confirmValue", ""), o.optString("value", ""), n.confirmText);
@@ -283,6 +292,9 @@ public class ScriptApi {
                 n.confirmText = jsPropString(s, "confirmText");
                 n.cancelText = jsPropString(s, "cancelText");
                 n.confirmDisabled = jsPropBool(s, "confirmDisabled", false);
+                n.confirmDisabledReason = jsPropString(s, "confirmDisabledReason");
+                n.showCancel = jsPropBool(s, "showCancel", true);
+                n.keepOpen = jsPropBool(s, "keepOpen", false);
                 String oc = jsPropString(s, "onCancel");
                 n.onCancel = oc.isEmpty() ? "close" : oc;
                 String ok = jsPropString(s, "onConfirm");
@@ -647,6 +659,11 @@ public class ScriptApi {
     /** Live-updates the currently open api.menu/menuEx root title, items, and options in-place. */
     public void updateMenu(String title, Object rawItems) {
         updateMenu(title, rawItems, null);
+    }
+
+    /** Closes the currently open api.menu/menuEx popup (used with keepOpen: true). */
+    public void closeMenu() {
+        OverlayDialogActivity.closeActiveMenu();
     }
 
     public void updateMenu(String title, Object rawItems, Object rawOptions) {

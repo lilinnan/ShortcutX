@@ -117,6 +117,46 @@ public class OverlayDialogActivity extends Activity {
         });
     }
 
+    /** Re-arms the currently open keepOpen menu for the next user event without reopening the window. */
+    public static boolean rearmActiveMenu(final String reqId, final String title,
+                                          final List<MenuNode> items, final MenuNode rootOptions) {
+        final OverlayDialogActivity act = sActiveMenu.get();
+        if (act == null || act.isFinishing() || act.isDestroyed() || act.mClosing) {
+            return false;
+        }
+        MAIN_HANDLER.post(() -> {
+            if (act.isFinishing() || act.isDestroyed() || act.mClosing) return;
+            act.mReqId = reqId;
+            act.mDelivered = false;
+            if (!act.mTreeStack.isEmpty()) {
+                LevelFrame oldRoot = act.mTreeStack.get(0);
+                String newTitle = (title != null && !title.isEmpty()) ? title : oldRoot.title;
+                List<MenuNode> newItems = items != null ? items : oldRoot.items;
+                MenuNode newMeta = rootOptions != null ? rootOptions : oldRoot.meta;
+                act.mTreeStack.set(0, new LevelFrame(newTitle, newItems, newMeta));
+                if (rootOptions != null) {
+                    act.mKeepOpen = rootOptions.keepOpen;
+                }
+                if (act.mTreeStack.size() == 1 && act.mEditingNode == null) {
+                    act.renderTreeLevel(0);
+                }
+            }
+        });
+        return true;
+    }
+
+    /** Closes the currently open api.menu/menuEx popup cleanly. */
+    public static void closeActiveMenu() {
+        MAIN_HANDLER.post(() -> {
+            OverlayDialogActivity act = sActiveMenu.get();
+            sActiveMenu = new WeakReference<>(null);
+            if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                act.mKeepOpen = false;
+                act.finishWithAnimation(-1, null);
+            }
+        });
+    }
+
     public static void updateActiveLoading(final String message, final String title) {
         MAIN_HANDLER.post(() -> {
             OverlayDialogActivity act = sActiveLoader.get();
@@ -205,6 +245,9 @@ public class OverlayDialogActivity extends Activity {
         public String confirmText;
         public String cancelText;
         public boolean confirmDisabled = false;
+        public String confirmDisabledReason;
+        public boolean showCancel = true;
+        public boolean keepOpen = false;
         public boolean multiline = true;
         public double min = 0;
         public double max = 100;
@@ -295,6 +338,7 @@ public class OverlayDialogActivity extends Activity {
     private TextView mProgressPct;
     private int mProgressMax = 100;
     private boolean mCancelable = true;
+    private boolean mKeepOpen = false;
     private int mCountdownLeft = 0;
     private Runnable mCountdownTick = null;
 
@@ -936,6 +980,7 @@ public class OverlayDialogActivity extends Activity {
         PendingResult pr = peekPending(mReqId);
         List<MenuNode> roots = (pr != null && pr.menuRoots != null) ? pr.menuRoots : new ArrayList<>();
         MenuNode rootMeta = pr != null ? pr.rootOptions : null;
+        mKeepOpen = rootMeta != null && rootMeta.keepOpen;
         mTreeStack.clear();
         mTreeStack.add(new LevelFrame(rootTitle, roots, rootMeta));
 
@@ -1007,35 +1052,47 @@ public class OverlayDialogActivity extends Activity {
                 ? node.cancelText
                 : ("back".equals(cancelAction) ? "返回" : "取消");
 
+        final boolean showCancel = node == null || node.showCancel;
         if (confirmMode) {
             final String okLabel = (node != null && !TextUtils.isEmpty(node.confirmText))
                     ? node.confirmText : "确定";
-            TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
-            cancelBtn.setOnClickListener(v -> {
-                hideKeyboard(mActiveTreeInput);
-                if ("back".equals(cancelAction)) {
-                    popTreeLevel();
-                } else {
-                    finishWithAnimation(-1, null);
-                }
-            });
-            mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            mTreeFooter.addView(verticalDivider());
+            if (showCancel) {
+                TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
+                cancelBtn.setOnClickListener(v -> {
+                    hideKeyboard(mActiveTreeInput);
+                    if ("back".equals(cancelAction)) {
+                        popTreeLevel();
+                    } else {
+                        finishWithAnimation(-1, null);
+                    }
+                });
+                mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                mTreeFooter.addView(verticalDivider());
+            }
             final boolean disabled = node != null && node.confirmDisabled;
+            final String disabledReason = (node != null && !TextUtils.isEmpty(node.confirmDisabledReason))
+                    ? node.confirmDisabledReason : "";
             TextView okBtn = makeModalAction(
                     okLabel,
                     disabled ? ThemeManager.textMuted(mLight) : ThemeManager.accent(mLight),
                     !disabled
             );
-            okBtn.setEnabled(!disabled);
             okBtn.setAlpha(disabled ? 0.55f : 1f);
             okBtn.setOnClickListener(v -> {
-                if (disabled) return;
+                if (disabled) {
+                    if (!disabledReason.isEmpty()) {
+                        Toast.makeText(this, disabledReason, Toast.LENGTH_SHORT).show();
+                    }
+                    return;
+                }
                 hideKeyboard(mActiveTreeInput);
                 if (onConfirm != null) onConfirm.run();
             });
-            mTreeFooter.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        } else {
+            mTreeFooter.addView(okBtn, new LinearLayout.LayoutParams(
+                    showCancel ? 0 : ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    showCancel ? 1f : 0f));
+        } else if (showCancel) {
             TextView cancelBtn = makeModalAction(cancelLabel, ThemeManager.textSecondary(mLight), false);
             cancelBtn.setOnClickListener(v -> {
                 if ("back".equals(cancelAction)) {
@@ -2018,9 +2075,28 @@ public class OverlayDialogActivity extends Activity {
             }
             path.put(title);
             obj.put("path", path);
-            finishWithAnimation(1, obj.toString());
+            String payload = obj.toString();
+            if (mKeepOpen) {
+                // Keep popup open & deliver event immediately to JS loop
+                if (!mDelivered) {
+                    mDelivered = true;
+                    finishResult(mReqId, 1, payload);
+                }
+                if (mEditingNode != null) {
+                    renderTreeLevel(-1);
+                }
+            } else {
+                finishWithAnimation(1, payload);
+            }
         } catch (Throwable t) {
-            finishWithAnimation(1, safeVal);
+            if (mKeepOpen) {
+                if (!mDelivered) {
+                    mDelivered = true;
+                    finishResult(mReqId, 1, safeVal);
+                }
+            } else {
+                finishWithAnimation(1, safeVal);
+            }
         }
     }
 
