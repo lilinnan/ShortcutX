@@ -77,6 +77,7 @@ function main(ctx) {
   - `form`：同页多字段表单子页面（`fields: [...]`，支持 `input`/`password`/`number`/`decimal`/`switch`/`slider`），直接在当前弹窗内平滑切换到多字段编辑页；点确定且 `onConfirm: "back"` 时会把所有字段键值自动合并进 `values` 并返回上一级！
   - `multi` / `checkbox`：多选列表（`options: [...]`, `defaultValue` 为逗号分隔或数组；`menuEx` 额外返回 `selected` 数组）
   - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
+  - `image` / `img` / `photo`：弹窗内图片预览子页（`path` / `imagePath` / `src`，可选 `subtitle` 说明与 `confirmText`），点返回平滑滑回上一级，零关窗闪烁
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
   - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
   - **根页面与子菜单底部按钮栏（第 3 参数 `options`）**：

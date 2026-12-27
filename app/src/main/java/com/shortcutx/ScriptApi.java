@@ -420,6 +420,7 @@ public class ScriptApi {
                     n.defaultValue = n.value;
                 }
                 n.hint = o.optString("hint", "");
+                n.imagePath = firstNonEmpty(o.optString("imagePath", ""), o.optString("path", ""), o.optString("src", ""));
                 n.format = o.optString("format", "");
                 n.unit = o.optString("unit", "");
                 n.multiline = !o.has("multiline") || o.optBoolean("multiline", true);
@@ -485,6 +486,7 @@ public class ScriptApi {
                     n.defaultValue = n.value;
                 }
                 n.hint = jsPropString(s, "hint");
+                n.imagePath = firstNonEmpty(jsPropString(s, "imagePath"), jsPropString(s, "path"), jsPropString(s, "src"));
                 n.format = jsPropString(s, "format");
                 n.unit = jsPropString(s, "unit");
                 n.multiline = jsPropBool(s, "multiline", true);
@@ -573,6 +575,11 @@ public class ScriptApi {
             case "color":
             case "colour":
                 return OverlayDialogActivity.TYPE_COLOR;
+            case "image":
+            case "img":
+            case "photo":
+            case "preview":
+                return OverlayDialogActivity.TYPE_IMAGE;
             case "rating":
             case "rate":
             case "star":

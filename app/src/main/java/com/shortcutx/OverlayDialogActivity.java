@@ -260,6 +260,7 @@ public class OverlayDialogActivity extends Activity {
     public static final String TYPE_SELECT = "select";
     public static final String TYPE_FORM = "form";
     public static final String TYPE_COLOR = "color";
+    public static final String TYPE_IMAGE = "image";
     public static final String TYPE_RATING = "rating";
 
     /** Generous cycle guard for JSON/JS parser (no practical limit on nesting). */
@@ -280,6 +281,7 @@ public class OverlayDialogActivity extends Activity {
         public String key;
         public String defaultValue;
         public String hint;
+        public String imagePath;
         public String format;
         public String unit;
         public String onConfirm;
@@ -1336,6 +1338,9 @@ public class OverlayDialogActivity extends Activity {
             if (node.fields != null) return node.fields.size() + " 项";
             return "";
         }
+        if (TYPE_IMAGE.equals(node.type)) {
+            return "";
+        }
         return def;
     }
 
@@ -1370,6 +1375,9 @@ public class OverlayDialogActivity extends Activity {
                 break;
             case TYPE_COLOR:
                 renderColorStep(node);
+                break;
+            case TYPE_IMAGE:
+                renderImageStep(node);
                 break;
             case TYPE_RATING:
                 renderRatingStep(node);
@@ -1902,6 +1910,70 @@ public class OverlayDialogActivity extends Activity {
                 Toast.makeText(this, "颜色格式应为 #RRGGBB", Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private void renderImageStep(final MenuNode node) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 12), UiKit.dp(this, 16), UiKit.dp(this, 14));
+
+        String path = !TextUtils.isEmpty(node.imagePath) ? node.imagePath : node.defaultValue;
+        Bitmap bmp = null;
+        if (!TextUtils.isEmpty(path)) {
+            try {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(path, opts);
+                int sample = 1;
+                int maxDim = Math.max(opts.outWidth, opts.outHeight);
+                while (maxDim / sample > 1280) sample *= 2;
+                opts.inJustDecodeBounds = false;
+                opts.inSampleSize = sample;
+                bmp = BitmapFactory.decodeFile(path, opts);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (bmp != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setAdjustViewBounds(true);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setMaxHeight((int) (getResources().getDisplayMetrics().heightPixels * 0.50f));
+            UiKit.applyRoundedOutline(iv, UiKit.dp(this, 12));
+            wrap.addView(iv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            TextView err = new TextView(this);
+            err.setText("无法加载图片");
+            err.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            err.setTextColor(ThemeManager.textMuted(mLight));
+            err.setGravity(Gravity.CENTER);
+            err.setPadding(0, UiKit.dp(this, 32), 0, UiKit.dp(this, 32));
+            wrap.addView(err);
+        }
+
+        if (!TextUtils.isEmpty(node.subtitle)) {
+            TextView m = new TextView(this);
+            m.setText(UiKit.parseRichText(node.subtitle));
+            m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            m.setTextColor(ThemeManager.textSecondary(mLight));
+            m.setGravity(Gravity.CENTER);
+            m.setPadding(0, UiKit.dp(this, 10), 0, 0);
+            wrap.addView(m);
+        }
+
+        mTreeListContainer.addView(wrap);
+        capScrollHeight(false);
+        boolean hasConfirm = !TextUtils.isEmpty(node.confirmText);
+        if (hasConfirm) {
+            renderTreeFooter(true, node, () -> {
+                String val = !TextUtils.isEmpty(node.value) ? node.value : (path == null ? "" : path);
+                finishWithTreePick(node, val, null);
+            });
+        } else {
+            renderTreeFooter(false, node, null);
+        }
     }
 
     private void renderRatingStep(final MenuNode node) {
