@@ -28,6 +28,7 @@ public final class TriggerRuleStore {
     public static class Rule {
         public String defaultScriptId = "";
         public boolean allowOnLockscreen = true;
+        public String lockscreenScriptId = "";
         public Map<String, String> appOverrides = new LinkedHashMap<>();
         public List<String> menuScriptIds = new ArrayList<>();
         public List<String> blacklist = new ArrayList<>();
@@ -59,6 +60,7 @@ public final class TriggerRuleStore {
     private static boolean isEmptyRule(Rule r) {
         return (r.defaultScriptId == null || r.defaultScriptId.isEmpty())
                 && r.allowOnLockscreen
+                && (r.lockscreenScriptId == null || r.lockscreenScriptId.isEmpty())
                 && r.appOverrides.isEmpty()
                 && r.menuScriptIds.isEmpty()
                 && (r.blacklist == null || r.blacklist.isEmpty());
@@ -96,6 +98,11 @@ public final class TriggerRuleStore {
             boolean changed = false;
             if (scriptId.equals(rule.defaultScriptId)) {
                 rule.defaultScriptId = "";
+                changed = true;
+                cleared++;
+            }
+            if (scriptId.equals(rule.lockscreenScriptId)) {
+                rule.lockscreenScriptId = "";
                 changed = true;
                 cleared++;
             }
@@ -154,6 +161,7 @@ public final class TriggerRuleStore {
         try {
             o.put("defaultScriptId", r.defaultScriptId == null ? "" : r.defaultScriptId);
             o.put("allowOnLockscreen", r.allowOnLockscreen);
+            o.put("lockscreenScriptId", r.lockscreenScriptId == null ? "" : r.lockscreenScriptId);
             JSONObject appObj = new JSONObject();
             for (Map.Entry<String, String> e : r.appOverrides.entrySet()) {
                 appObj.put(e.getKey(), e.getValue());
@@ -178,6 +186,7 @@ public final class TriggerRuleStore {
         Rule r = new Rule();
         r.defaultScriptId = o.optString("defaultScriptId", "");
         r.allowOnLockscreen = o.optBoolean("allowOnLockscreen", true);
+        r.lockscreenScriptId = o.optString("lockscreenScriptId", "");
         JSONObject appObj = o.optJSONObject("appOverrides");
         if (appObj != null) {
             Iterator<String> it = appObj.keys();

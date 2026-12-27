@@ -349,6 +349,39 @@ public class TriggerConfigActivity extends Activity {
             renderAll();
         });
         lockGroup.addView(lockRow);
+        if (!rule.allowOnLockscreen) {
+            lockGroup.addView(UiKit.makeInsetDivider(this, mLight));
+            String lsName = "什么都不处理";
+            int lsColor = ThemeManager.textMuted(mLight);
+            if (!TextUtils.isEmpty(rule.lockscreenScriptId)
+                    && !TriggerRuleStore.SPECIAL_MULTI_MENU.equals(rule.lockscreenScriptId)) {
+                ScriptItem lsItem = ScriptStore.findById(this, rule.lockscreenScriptId);
+                if (lsItem != null) {
+                    lsName = lsItem.name;
+                    lsColor = ThemeManager.accent(mLight);
+                }
+            }
+            LinearLayout lsRow = UiKit.makeListRow(
+                    this, mLight,
+                    "锁屏后执行", null,
+                    lsName, lsColor,
+                    true
+            );
+            lsRow.setOnClickListener(v -> {
+                List<ScriptItem> lsScripts = ScriptStore.getAll(this);
+                String[] opts = new String[lsScripts.size() + 1];
+                opts[0] = "什么都不处理";
+                for (int i = 0; i < lsScripts.size(); i++) {
+                    opts[i + 1] = lsScripts.get(i).name;
+                }
+                GlassDialog.showMenu(this, "锁屏后执行（不支持快捷菜单）", opts, which -> {
+                    rule.lockscreenScriptId = (which == 0) ? "" : lsScripts.get(which - 1).id;
+                    TriggerRuleStore.save(this, mAction, rule);
+                    renderAll();
+                });
+            });
+            lockGroup.addView(lsRow);
+        }
         mContent.addView(lockGroup);
 
         // 3. Foreground App / Activity overrides (Whitelist/Override)

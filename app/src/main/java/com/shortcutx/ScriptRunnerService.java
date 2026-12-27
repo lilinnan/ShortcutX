@@ -100,7 +100,14 @@ public class ScriptRunnerService extends Service {
         TriggerRuleStore.Rule rule = TriggerRuleStore.get(this, triggerAction);
 
         if (isScreenLocked && !rule.allowOnLockscreen) {
-            ScriptStore.appendLog(this, "已阻止锁屏触发: " + triggerAction);
+            String lsId = rule.lockscreenScriptId == null ? "" : rule.lockscreenScriptId.trim();
+            if (!lsId.isEmpty() && !TriggerRuleStore.SPECIAL_MULTI_MENU.equals(lsId)) {
+                ScriptStore.appendLog(this, "锁屏触发 [" + triggerAction + "] -> " + lsId);
+                ScriptEngine.executeSync(this, triggerAction, lsId, true, passedFg,
+                        sharedText, sharedFiles, sharedMime);
+            } else {
+                ScriptStore.appendLog(this, "已阻止锁屏触发: " + triggerAction);
+            }
             return;
         }
 

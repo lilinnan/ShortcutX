@@ -10,6 +10,8 @@ import org.mozilla.javascript.RhinoException;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -21,6 +23,11 @@ public final class ScriptEngine {
 
     private static final String TAG = "ShortcutX-Engine";
     private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool();
+    private static final Set<String> RUNNING_SCRIPTS = ConcurrentHashMap.newKeySet();
+
+    public static boolean isRunning(String scriptId) {
+        return scriptId != null && RUNNING_SCRIPTS.contains(scriptId);
+    }
 
     public static final class RunResult {
         public boolean ok;
@@ -168,6 +175,13 @@ public final class ScriptEngine {
             String sharedMime,
             boolean settingsOnly
     ) {
+        if (!RUNNING_SCRIPTS.add(scriptId)) {
+            res.ok = false;
+            res.error = "脚本正在运行，已跳过重复触发";
+            res.elapsedMs = System.currentTimeMillis() - start;
+            ScriptStore.appendLog(context, "脚本正在运行，跳过重复触发 [" + scriptId + "]");
+            return res;
+        }
         final StringBuilder captured = new StringBuilder();
 
         org.mozilla.javascript.Context rhino = org.mozilla.javascript.Context.enter();
@@ -262,6 +276,7 @@ public final class ScriptEngine {
             new ScriptApi(context).toast(msg);
         } finally {
             org.mozilla.javascript.Context.exit();
+            RUNNING_SCRIPTS.remove(scriptId);
             res.elapsedMs = System.currentTimeMillis() - start;
         }
         return res;
