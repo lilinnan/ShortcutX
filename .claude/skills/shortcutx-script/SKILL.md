@@ -21,7 +21,7 @@ curl -s http://127.0.0.1:18765/api/ping
 如果连不上，按顺序尝试：
 1. `adb devices` 确认设备在线且已授权 USB 调试。
 2. 拉起 App（会自动启动 API 服务）：`adb shell am start -n com.shortcutx/.MainActivity`，等 2 秒重试。
-3. 仍失败：请用户在手机 ShortcutX 的「设置 → 开放 API」确认状态为「运行中」、令牌为空或告诉令牌。
+3. 仍失败：请用户在手机 ShortcutX 的「设置 → 本机 API」确认状态为已开启、令牌为空或告诉令牌。
    - 调试包可直接读取令牌：`adb shell run-as com.shortcutx cat shared_prefs/shortcutx_api.xml`
 4. 设置了令牌时，所有请求加 `-H "X-ShortcutX-Token: <token>"`（或 URL 加 `?token=<token>`）。
 
@@ -61,7 +61,9 @@ function main(ctx) {
 硬性规则：
 - 顶部注释 `// @name 简短中文名` 和 `// @description 一句话说明`（App 列表和备份会用到）。
 - 必须定义入口函数 `function main(ctx) { ... }`；没有 `main` 会报错。
+- 可选初始化函数 `function init(ctx) { ... }`：仅在脚本首次运行或代码发生修改后（按代码 SHA-256 指纹判断）自动执行一次，适合写入默认 `api.storeSet(...)` 等一次性持久化配置；用户也可在 App 编辑器/脚本列表的 `···` 菜单中手动点「执行初始化」。
 - `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
+- 多级弹窗菜单：`api.menu(title, items)` / `api.menuEx(title, items)` 支持最多 3 级列表跳转，以及带默认值的可编辑输入框节点（`type: "input"`, `defaultValue`, `key`, `hint`, `multiline`）；`menu` 返回选中 `value` 或编辑后文本（取消返回 `""`），`menuEx` 返回 JSON 字符串 `{"value","title","path","text?","key?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
 - **Rhino ES6 限制**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
   **禁止** `async/await`、可选链 `?.`、空值合并 `??`、`console.log`、`setTimeout`、`Promise`、ES2020+ 新语法。
   等待用 `api.sleep(毫秒)`；写日志用 `api.log()`。
@@ -137,12 +139,49 @@ curl -s "http://127.0.0.1:18765/api/logs?limit=20"
 ## 常见写法速查
 
 ```javascript
+// 可选一次性初始化（首次运行或代码修改后自动执行一次）
+function init(ctx) {
+    if (!api.storeGet("note_default", "")) {
+        api.storeSet("note_default", "默认内容");
+    }
+}
+
 // 读取触发上下文
 api.log("action=" + ctx.triggerAction + " fg=" + ctx.foregroundApp);
 
-// 弹出选择菜单（返回索引，取消返回 -1）
+// 弹出单级选择菜单（返回索引，取消返回 -1）
 var idx = api.choose("快捷操作", ["选项A", "选项B"]);
 if (idx === 0) { /* ... */ }
+
+// 弹出多级自定义菜单（最多 3 级，支持带默认值的可编辑输入框项）
+var raw = api.menuEx("快捷中心", [
+    {
+        title: "日常工具",
+        subtitle: "可选副标题",
+        children: [
+            { title: "直接执行", value: "run_a" },
+            {
+                title: "三级分组",
+                children: [
+                    { title: "子项1", value: "sub_1" }
+                ]
+            },
+            {
+                title: "自定义备注",
+                type: "input",
+                key: "note",
+                defaultValue: api.storeGet("note_default", "默认内容"),
+                hint: "请输入或修改内容",
+                multiline: true
+            }
+        ]
+    },
+    { title: "快捷开关", right: "开关", value: "toggle" }
+]);
+if (raw) {
+    var picked = JSON.parse(raw); // { value, title, path, text?, key? }
+    api.log(picked.key === "note" ? picked.text : picked.value);
+}
 
 // 解析 HTTP JSON
 var resp = api.httpGet("https://example.com/api");
