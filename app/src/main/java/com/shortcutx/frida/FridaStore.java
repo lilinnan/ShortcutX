@@ -4,11 +4,14 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.AssetManager;
 import android.util.Log;
+import android.util.Xml;
 
 import com.shortcutx.data.ScriptStore;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlSerializer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -18,6 +21,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Persistent store for per-package Frida handler scripts (stored in ShortcutX's private
@@ -32,6 +37,10 @@ public final class FridaStore {
     private static final String PREF = "shortcutx_frida_scripts";
     private static final String KEY_PACKAGES = "packages";
     private static final String ASSET_JAVA_BRIDGE = "frida_java_bridge.js";
+    /** Reserved per-script XML storing Frida bridge tokens (not accessible to JS scripts). */
+    public static final String TOKENS_FILE_NAME = "frida_tokens.xml";
+    /** Filename prefix for per-script Frida extensions: {@code frida_<pkg>.js}. */
+    public static final String EXT_FILE_PREFIX = "frida_";
 
     private static final Object LOCK = new Object();
     private static String sJavaBridgeCache;
@@ -80,10 +89,137 @@ public final class FridaStore {
     }
 
     public static String getToken(Context context, String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) return null;
+        String safePkg = pkg.trim();
+        File filesDir = context.getFilesDir();
+        if (filesDir != null && filesDir.isDirectory()) {
+            File[] scriptDirs = filesDir.listFiles();
+            if (scriptDirs != null) {
+                for (File sd : scriptDirs) {
+                    if (!sd.isDirectory()) continue;
+                    String tok = getOwnerToken(context, sd.getName(), safePkg);
+                    if (tok != null && !tok.isEmpty()) return tok;
+                }
+            }
+        }
         synchronized (LOCK) {
             JSONObject all = readAll(context);
-            JSONObject entry = all.optJSONObject(pkg);
+            JSONObject entry = all.optJSONObject(safePkg);
             return entry == null ? null : entry.optString("token", null);
+        }
+    }
+
+    public static File getOwnerTokensFile(Context context, String scriptId) {
+        File dir = ScriptStore.getScriptDir(context, scriptId);
+        return dir == null ? null : new File(dir, TOKENS_FILE_NAME);
+    }
+
+    public static String getOwnerToken(Context context, String scriptId, String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) return null;
+        synchronized (LOCK) {
+            Map<String, String> map = readTokensXmlLocked(getOwnerTokensFile(context, scriptId));
+            String t = map.get(pkg.trim());
+            return (t == null || t.isEmpty()) ? null : t;
+        }
+    }
+
+    private static String ensureOwnerToken(Context context, String scriptId, String pkg) {
+        String key = pkg.trim();
+        synchronized (LOCK) {
+            File f = getOwnerTokensFile(context, scriptId);
+            Map<String, String> map = readTokensXmlLocked(f);
+            String existing = map.get(key);
+            if (existing != null && !existing.isEmpty()) return existing;
+            String tok = newToken();
+            map.put(key, tok);
+            writeTokensXmlLocked(f, map);
+            return tok;
+        }
+    }
+
+    private static void removeOwnerToken(Context context, String scriptId, String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) return;
+        synchronized (LOCK) {
+            File f = getOwnerTokensFile(context, scriptId);
+            Map<String, String> map = readTokensXmlLocked(f);
+            if (map.remove(pkg.trim()) != null) {
+                if (map.isEmpty()) {
+                    if (f != null && f.exists()) //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                } else {
+                    writeTokensXmlLocked(f, map);
+                }
+            }
+        }
+    }
+
+    private static Map<String, String> readTokensXmlLocked(File file) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (file == null || !file.exists() || !file.canRead()) return map;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            XmlPullParser parser = Xml.newPullParser();
+            parser.setInput(fis, StandardCharsets.UTF_8.name());
+            int event = parser.getEventType();
+            String currentName = null;
+            StringBuilder buf = null;
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && "string".equals(parser.getName())) {
+                    currentName = parser.getAttributeValue(null, "name");
+                    buf = new StringBuilder();
+                } else if (event == XmlPullParser.TEXT && buf != null) {
+                    buf.append(parser.getText());
+                } else if (event == XmlPullParser.END_TAG && "string".equals(parser.getName())) {
+                    if (currentName != null && buf != null) {
+                        map.put(currentName, buf.toString());
+                    }
+                    currentName = null;
+                    buf = null;
+                }
+                event = parser.next();
+            }
+        } catch (Throwable ignored) {
+        }
+        return map;
+    }
+
+    private static void writeTokensXmlLocked(File target, Map<String, String> map) {
+        if (target == null) return;
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) return;
+        File tmp = new File(target.getPath() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            XmlSerializer ser = Xml.newSerializer();
+            ser.setOutput(fos, StandardCharsets.UTF_8.name());
+            ser.startDocument(StandardCharsets.UTF_8.name(), true);
+            ser.text("\n");
+            ser.startTag(null, "map");
+            ser.text("\n");
+            for (Map.Entry<String, String> e : map.entrySet()) {
+                ser.text("    ");
+                ser.startTag(null, "string");
+                ser.attribute(null, "name", e.getKey());
+                ser.text(e.getValue() == null ? "" : e.getValue());
+                ser.endTag(null, "string");
+                ser.text("\n");
+            }
+            ser.endTag(null, "map");
+            ser.text("\n");
+            ser.endDocument();
+            fos.flush();
+            try {
+                fos.getFD().sync();
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            if (tmp.exists()) //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(target)) {
+            if (target.exists()) //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            //noinspection ResultOfMethodCallIgnored
+            tmp.renameTo(target);
         }
     }
 
@@ -134,10 +270,10 @@ public final class FridaStore {
         if (dir == null) return null;
         String safePkg = pkg.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
         if (safePkg.isEmpty() || ".".equals(safePkg) || "..".equals(safePkg)) return null;
-        return new File(dir, safePkg + ".js");
+        return new File(dir, EXT_FILE_PREFIX + safePkg + ".js");
     }
 
-    /** Saves a per-script Frida extension at {@code files/<scriptId>/<pkg>.js}. */
+    /** Saves a per-script Frida extension at {@code files/<scriptId>/frida_<pkg>.js} and stores its token in {@code frida_tokens.xml}. */
     public static void setScriptForOwner(Context context, String scriptId, String pkg, String jsCode) throws Exception {
         File target = getOwnerScriptFile(context, scriptId, pkg);
         if (target == null) {
@@ -162,7 +298,7 @@ public final class FridaStore {
             //noinspection ResultOfMethodCallIgnored
             tmp.renameTo(target);
         }
-        ensureToken(context, pkg.trim());
+        ensureOwnerToken(context, scriptId, pkg);
     }
 
     public static String getScriptForOwner(Context context, String scriptId, String pkg) {
@@ -173,11 +309,12 @@ public final class FridaStore {
 
     public static boolean removeScriptForOwner(Context context, String scriptId, String pkg) {
         File f = getOwnerScriptFile(context, scriptId, pkg);
+        removeOwnerToken(context, scriptId, pkg);
         if (f == null || !f.exists()) return false;
         return f.delete();
     }
 
-    /** Lists all Frida extension scripts owned by {@code scriptId} ({@code files/<scriptId>/<pkg>.js}). */
+    /** Lists all Frida extension scripts owned by {@code scriptId} ({@code files/<scriptId>/frida_<pkg>.js}). */
     public static JSONArray listPackagesForOwner(Context context, String scriptId) {
         JSONArray arr = new JSONArray();
         File dir = ScriptStore.getScriptDir(context, scriptId);
@@ -187,8 +324,8 @@ public final class FridaStore {
         for (File f : files) {
             if (!f.isFile()) continue;
             String name = f.getName();
-            if (!name.endsWith(".js") || ScriptStore.SCRIPT_FILE_NAME.equals(name)) continue;
-            String pkg = name.substring(0, name.length() - 3);
+            if (!name.startsWith(EXT_FILE_PREFIX) || !name.endsWith(".js")) continue;
+            String pkg = name.substring(EXT_FILE_PREFIX.length(), name.length() - 3);
             if (pkg.isEmpty()) continue;
             JSONObject out = new JSONObject();
             try {
@@ -250,18 +387,22 @@ public final class FridaStore {
         StringBuilder combined = new StringBuilder();
         boolean hasAny = false;
 
-        // 1. Scoped per-script Frida extensions: files/<scriptId>/<pkg>.js
+        // 1. Scoped per-script Frida extensions: files/<scriptId>/frida_<pkg>.js
         File filesDir = context.getFilesDir();
+        String firstOwnerToken = null;
         if (filesDir != null && filesDir.isDirectory()) {
             File[] scriptDirs = filesDir.listFiles();
             if (scriptDirs != null) {
                 for (File sd : scriptDirs) {
                     if (!sd.isDirectory()) continue;
-                    File extFile = new File(sd, safePkg + ".js");
+                    File extFile = new File(sd, EXT_FILE_PREFIX + safePkg + ".js");
                     if (!extFile.exists() || !extFile.isFile()) continue;
                     String code = readFileUtf8(extFile);
                     if (code == null || code.trim().isEmpty()) continue;
                     String ownerId = sd.getName();
+                    if (firstOwnerToken == null) {
+                        firstOwnerToken = ensureOwnerToken(context, ownerId, pkg);
+                    }
                     hasAny = true;
                     combined.append("// ==== owner: ").append(ownerId).append(" ====\n");
                     combined.append("try {\n");
@@ -290,9 +431,11 @@ public final class FridaStore {
                 combined.append(legacyJs).append("\n");
             }
             if (!hasAny) return null;
-            token = (entry != null && !entry.optString("token", "").isEmpty())
-                    ? entry.optString("token", "")
-                    : ensureToken(context, pkg);
+            token = firstOwnerToken != null
+                    ? firstOwnerToken
+                    : ((entry != null && !entry.optString("token", "").isEmpty())
+                        ? entry.optString("token", "")
+                        : ensureToken(context, pkg));
         }
 
         return FridaScriptBuilder.build(pkg, token, loadJavaBridge(context), combined.toString());

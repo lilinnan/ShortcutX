@@ -174,14 +174,21 @@ public final class FridaHub {
 
     /** Sends one command to the injected script in pkg and waits for its JSON reply. */
     static String call(Context context, String pkg, String method, String argsJson, int timeoutMs) {
+        return call(context, null, pkg, method, argsJson, timeoutMs);
+    }
+
+    /** Scoped variant: verifies that {@code ownerScriptId} owns a Frida token for {@code pkg}. */
+    static String call(Context context, String ownerScriptId, String pkg, String method, String argsJson, int timeoutMs) {
         if (pkg == null || pkg.trim().isEmpty()) return errorJson("包名不能为空");
         if (method == null || method.trim().isEmpty()) return errorJson("处理函数名不能为空");
         pkg = pkg.trim();
         final Context app = context.getApplicationContext();
         ensureReceiver(app);
-        String token = FridaStore.getToken(app, pkg);
+        String token = (ownerScriptId != null && !ownerScriptId.isEmpty())
+                ? FridaStore.getOwnerToken(app, ownerScriptId, pkg)
+                : FridaStore.getToken(app, pkg);
         if (token == null) {
-            return errorJson("未配置 " + pkg + " 的注入脚本，请先调用 api.fridaSetScript(包名, 脚本)");
+            return errorJson("当前脚本未配置 " + pkg + " 的 Frida 扩展脚本");
         }
         String normalizedArgs;
         try {

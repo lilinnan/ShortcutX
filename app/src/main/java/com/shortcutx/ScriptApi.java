@@ -2803,16 +2803,16 @@ public class ScriptApi {
 
     /** 调用目标 App 内注册的处理函数（无参数，默认超时 5 秒）。返回 JSON: {id, ok, result|error} */
     public String fridaCall(String packageName, String method) {
-        return FridaHub.call(mContext, packageName, scopedFridaMethod(method), "[]", 0);
+        return FridaHub.call(mContext, mScriptId, packageName, scopedFridaMethod(method), "[]", 0);
     }
 
     /** 调用目标 App 内注册的处理函数，argsJson 为 JSON 数组字符串。返回 JSON。 */
     public String fridaCall(String packageName, String method, String argsJson) {
-        return FridaHub.call(mContext, packageName, scopedFridaMethod(method), argsJson, 0);
+        return FridaHub.call(mContext, mScriptId, packageName, scopedFridaMethod(method), argsJson, 0);
     }
 
     /** 调用目标 App 内注册的处理函数并指定超时（毫秒）。返回 JSON。 */
     public String fridaCall(String packageName, String method, String argsJson, int timeoutMs) {
-        return FridaHub.call(mContext, packageName, scopedFridaMethod(method), argsJson, timeoutMs);
+        return FridaHub.call(mContext, mScriptId, packageName, scopedFridaMethod(method), argsJson, timeoutMs);
     }
 }
