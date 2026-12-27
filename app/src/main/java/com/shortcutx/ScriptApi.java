@@ -305,7 +305,21 @@ public class ScriptApi {
             n.rightText = firstNonEmpty(o.optString("right", ""), o.optString("rightText", ""), o.optString("badge", ""));
             if (n.rightText.isEmpty()) n.rightText = null;
             n.value = o.optString("value", "");
-            if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
+            n.key = o.optString("key", "");
+            String type = o.optString("type", "");
+            n.isInput = "input".equalsIgnoreCase(type) || o.optBoolean("input", false);
+            if (n.isInput) {
+                n.defaultValue = firstNonEmpty(
+                        o.optString("defaultValue", ""),
+                        o.optString("default", ""),
+                        o.optString("defaultText", "")
+                );
+                if (n.defaultValue.isEmpty() && !n.value.isEmpty() && n.key.isEmpty()) {
+                    n.defaultValue = n.value;
+                }
+                n.hint = o.optString("hint", "");
+                n.multiline = !o.has("multiline") || o.optBoolean("multiline", true);
+            } else if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
                 Object ch = o.opt("children");
                 if (ch == null) ch = o.opt("items");
                 java.util.List<OverlayDialogActivity.MenuNode> subs = parseMenuNodes(ch, depth + 1);
@@ -323,7 +337,21 @@ public class ScriptApi {
             String rt = firstNonEmpty(jsPropString(s, "right"), jsPropString(s, "rightText"), jsPropString(s, "badge"));
             n.rightText = rt.isEmpty() ? null : rt;
             n.value = jsPropString(s, "value");
-            if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
+            n.key = jsPropString(s, "key");
+            String type = jsPropString(s, "type");
+            n.isInput = "input".equalsIgnoreCase(type) || jsPropBool(s, "input", false);
+            if (n.isInput) {
+                n.defaultValue = firstNonEmpty(
+                        jsPropString(s, "defaultValue"),
+                        jsPropString(s, "default"),
+                        jsPropString(s, "defaultText")
+                );
+                if (n.defaultValue.isEmpty() && !n.value.isEmpty() && n.key.isEmpty()) {
+                    n.defaultValue = n.value;
+                }
+                n.hint = jsPropString(s, "hint");
+                n.multiline = jsPropBool(s, "multiline", true);
+            } else if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
                 Object ch = s.get("children", s);
                 if (ch == null || ch == org.mozilla.javascript.Scriptable.NOT_FOUND) {
                     ch = s.get("items", s);
@@ -334,6 +362,16 @@ public class ScriptApi {
             return n;
         }
         return null;
+    }
+
+    private boolean jsPropBool(org.mozilla.javascript.Scriptable s, String key, boolean fallback) {
+        Object v = s.get(key, s);
+        if (v == null || v == org.mozilla.javascript.Scriptable.NOT_FOUND
+                || v == org.mozilla.javascript.Context.getUndefinedValue()) {
+            return fallback;
+        }
+        if (v instanceof Boolean) return (Boolean) v;
+        return "true".equalsIgnoreCase(String.valueOf(v));
     }
 
     private String jsPropString(org.mozilla.javascript.Scriptable s, String key) {

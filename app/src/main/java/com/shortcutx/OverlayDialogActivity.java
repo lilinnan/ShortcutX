@@ -16,6 +16,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -64,6 +65,11 @@ public class OverlayDialogActivity extends Activity {
         public String subtitle;
         public String rightText;
         public String value;
+        public String key;
+        public boolean isInput;
+        public String defaultValue;
+        public String hint;
+        public boolean multiline = true;
         public List<MenuNode> children;
     }
 
@@ -133,6 +139,9 @@ public class OverlayDialogActivity extends Activity {
     private TextView mTreeCrumbView;
     private LinearLayout mTreeListContainer;
     private ScrollView mTreeScroll;
+    private LinearLayout mTreeFooter;
+    private MenuNode mEditingNode = null;
+    private EditText mActiveTreeInput = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -376,15 +385,50 @@ public class OverlayDialogActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         mCard.addView(fullDivider());
-        TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
-        cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
-        mCard.addView(cancelBtn);
+        mTreeFooter = new LinearLayout(this);
+        mTreeFooter.setOrientation(LinearLayout.HORIZONTAL);
+        mCard.addView(mTreeFooter, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         renderTreeLevel(0);
     }
 
+    private void renderTreeFooter(boolean editMode, final Runnable onConfirm) {
+        mTreeFooter.removeAllViews();
+        if (editMode) {
+            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+            cancelBtn.setOnClickListener(v -> {
+                hideKeyboard(mActiveTreeInput);
+                finishWithAnimation(-1, null);
+            });
+            mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            View vSep = new View(this);
+            vSep.setBackgroundColor(ThemeManager.divider(mLight));
+            mTreeFooter.addView(vSep, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+            okBtn.setOnClickListener(v -> {
+                hideKeyboard(mActiveTreeInput);
+                if (onConfirm != null) onConfirm.run();
+            });
+            mTreeFooter.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        } else {
+            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+            cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
+            mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
     private void renderTreeLevel(int animDir) {
         if (mTreeStack.isEmpty()) return;
+        mEditingNode = null;
+        if (mActiveTreeInput != null) {
+            hideKeyboard(mActiveTreeInput);
+            mActiveTreeInput = null;
+        }
+
         int depth = mTreeStack.size(); // 1..MAX_MENU_DEPTH
         LevelFrame frame = mTreeStack.get(depth - 1);
 
@@ -417,28 +461,38 @@ public class OverlayDialogActivity extends Activity {
             for (int i = 0; i < items.size(); i++) {
                 if (i > 0) mTreeListContainer.addView(UiKit.makeInsetDivider(this, mLight));
                 final MenuNode node = items.get(i);
-                final boolean hasSub = depth < MAX_MENU_DEPTH
+                final boolean hasSub = !node.isInput
+                        && depth < MAX_MENU_DEPTH
                         && node.children != null && !node.children.isEmpty();
+                String rightPreview = node.rightText;
+                if ((rightPreview == null || rightPreview.isEmpty()) && node.isInput
+                        && node.defaultValue != null && !node.defaultValue.isEmpty()) {
+                    rightPreview = node.defaultValue.replace('\n', ' ');
+                }
 
                 LinearLayout row = UiKit.makeListRow(
                         this, mLight,
                         node.title == null ? "" : node.title,
                         node.subtitle,
-                        node.rightText,
+                        rightPreview,
                         ThemeManager.textMuted(mLight),
-                        hasSub
+                        hasSub || node.isInput
                 );
                 row.setOnClickListener(v -> {
-                    if (hasSub) {
+                    if (node.isInput) {
+                        enterTreeInputStep(node);
+                    } else if (hasSub) {
                         mTreeStack.add(new LevelFrame(node.title, node.children));
                         renderTreeLevel(1);
                     } else {
-                        finishWithTreePick(node);
+                        finishWithTreePick(node, null);
                     }
                 });
                 mTreeListContainer.addView(row);
             }
         }
+
+        renderTreeFooter(false, null);
 
         // Cap ScrollView height cleanly when a level has many items
         int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
@@ -447,6 +501,97 @@ public class OverlayDialogActivity extends Activity {
         mTreeScroll.setLayoutParams(slp);
         mTreeScroll.scrollTo(0, 0);
 
+        animateTreeContainer(animDir);
+    }
+
+    private void enterTreeInputStep(final MenuNode node) {
+        mEditingNode = node;
+        mTreeBackWrap.setVisibility(View.VISIBLE);
+        mTreeTitleView.setText(node.title == null ? "编辑内容" : node.title);
+
+        StringBuilder crumb = new StringBuilder();
+        for (int i = 0; i < mTreeStack.size(); i++) {
+            if (i > 0) crumb.append(" / ");
+            crumb.append(mTreeStack.get(i).title);
+        }
+        mTreeCrumbView.setText(crumb.toString());
+        mTreeCrumbView.setVisibility(View.VISIBLE);
+
+        mTreeListContainer.removeAllViews();
+        LinearLayout editorWrap = new LinearLayout(this);
+        editorWrap.setOrientation(LinearLayout.VERTICAL);
+        editorWrap.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 16), UiKit.dp(this, 18), UiKit.dp(this, 14));
+
+        if (!TextUtils.isEmpty(node.subtitle)) {
+            TextView sub = new TextView(this);
+            sub.setText(node.subtitle);
+            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            sub.setTextColor(ThemeManager.textMuted(mLight));
+            sub.setPadding(UiKit.dp(this, 2), 0, UiKit.dp(this, 2), UiKit.dp(this, 8));
+            editorWrap.addView(sub);
+        }
+
+        final EditText input = new EditText(this);
+        mActiveTreeInput = input;
+        input.setHint(TextUtils.isEmpty(node.hint) ? "请输入内容" : node.hint);
+        input.setHintTextColor(ThemeManager.textMuted(mLight));
+        input.setTextColor(ThemeManager.textPrimary(mLight));
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        input.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+        input.setBackground(UiKit.glassSurface(this,
+                mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
+                mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
+                ThemeManager.divider(mLight), 12));
+        if (node.multiline) {
+            input.setSingleLine(false);
+            input.setMinLines(2);
+            input.setMaxLines(6);
+            input.setGravity(Gravity.TOP | Gravity.START);
+        } else {
+            input.setSingleLine(true);
+            input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        }
+        String def = node.defaultValue != null ? node.defaultValue : "";
+        input.setText(def);
+        input.setSelection(def.length());
+        editorWrap.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Quick clear link
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        tools.setGravity(Gravity.END);
+        tools.setPadding(0, UiKit.dp(this, 6), 0, 0);
+
+        TextView clearLink = new TextView(this);
+        clearLink.setText("清空");
+        clearLink.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        clearLink.setTextColor(ThemeManager.textMuted(mLight));
+        clearLink.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4));
+        UiKit.applyPressEffect(clearLink, null, mLight, 6);
+        clearLink.setOnClickListener(v -> {
+            input.setText("");
+            input.requestFocus();
+        });
+        tools.addView(clearLink);
+        editorWrap.addView(tools);
+
+        mTreeListContainer.addView(editorWrap);
+
+        ViewGroup.LayoutParams slp = mTreeScroll.getLayoutParams();
+        slp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        mTreeScroll.setLayoutParams(slp);
+
+        renderTreeFooter(true, () -> finishWithTreePick(node, input.getText().toString()));
+        animateTreeContainer(1);
+
+        input.postDelayed(() -> {
+            input.requestFocus();
+            showKeyboard(input);
+        }, 120);
+    }
+
+    private void animateTreeContainer(int animDir) {
         if (animDir != 0) {
             float startX = animDir > 0 ? UiKit.dp(this, 22) : -UiKit.dp(this, 22);
             mTreeListContainer.setAlpha(0f);
@@ -459,7 +604,29 @@ public class OverlayDialogActivity extends Activity {
         }
     }
 
+    private void showKeyboard(View v) {
+        if (v == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void hideKeyboard(View v) {
+        if (v == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void popTreeLevel() {
+        if (mEditingNode != null) {
+            renderTreeLevel(-1);
+            return;
+        }
         if (mTreeStack.size() > 1) {
             mTreeStack.remove(mTreeStack.size() - 1);
             renderTreeLevel(-1);
@@ -468,13 +635,23 @@ public class OverlayDialogActivity extends Activity {
         }
     }
 
-    private void finishWithTreePick(MenuNode node) {
+    private void finishWithTreePick(MenuNode node, String editedText) {
         String title = node.title == null ? "" : node.title;
-        String value = (node.value == null || node.value.isEmpty()) ? title : node.value;
+        String value;
+        if (editedText != null) {
+            value = editedText;
+        } else {
+            value = (node.value == null || node.value.isEmpty()) ? title : node.value;
+        }
         try {
             JSONObject obj = new JSONObject();
             obj.put("value", value);
             obj.put("title", title);
+            if (editedText != null) {
+                obj.put("text", editedText);
+                String k = (node.key != null && !node.key.isEmpty()) ? node.key : node.value;
+                if (k != null && !k.isEmpty()) obj.put("key", k);
+            }
             JSONArray path = new JSONArray();
             for (int i = 1; i < mTreeStack.size(); i++) {
                 path.put(mTreeStack.get(i).title);
@@ -563,7 +740,7 @@ public class OverlayDialogActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (mTreeStack.size() > 1) {
+        if (mEditingNode != null || mTreeStack.size() > 1) {
             popTreeLevel();
             return;
         }
