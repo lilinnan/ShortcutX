@@ -62,6 +62,7 @@ public final class FridaScriptBuilder {
         sb.append("var __SX_TOKEN = ").append(jsString(token)).append(";\n");
         sb.append("var __SX_DIR = ").append(jsString(dir)).append(";\n");
         sb.append("var __sx_handlers = {};\n");
+        sb.append("var __sx_display_names = {};\n");
         sb.append("var sxExport = function (name, fn) {\n");
         sb.append("  if (typeof fn !== 'function') throw new Error('sxExport 第二个参数必须是函数');\n");
         sb.append("  __sx_handlers[String(name)] = fn;\n");
@@ -113,7 +114,7 @@ public final class FridaScriptBuilder {
         sb.append("    var name = String(req.method);\n");
         sb.append("    var args = req.args || [];\n");
         sb.append("    if (!Object.prototype.hasOwnProperty.call(__sx_handlers, name)) {\n");
-        sb.append("      return JSON.stringify({ id: id, ok: false, error: '目标 App 内未注册处理函数: ' + name });\n");
+        sb.append("      return JSON.stringify({ id: id, ok: false, error: '目标 App 内未注册处理函数: ' + (__sx_display_names[name] || name) });\n");
         sb.append("    }\n");
         sb.append("    try {\n");
         sb.append("      var result = __sx_handlers[name].apply(null, args);\n");
@@ -214,7 +215,7 @@ public final class FridaScriptBuilder {
         sb.append("        ctx.registerReceiver.overload('android.content.BroadcastReceiver', 'android.content.IntentFilter', 'java.lang.String', 'android.os.Handler').call(ctx, recv, filter, null, null);\n");
         sb.append("      }\n");
         sb.append("      initialized = true;\n");
-        sb.append("      sxLog('bridge ready for ' + __SX_PKG + ' handlers=' + Object.keys(__sx_handlers).join(','));\n");
+        sb.append("      sxLog('bridge ready for ' + __SX_PKG + ' (handlers=' + Object.keys(__sx_handlers).length + ')');\n");
         sb.append("      var beat = function () {\n");
         sb.append("        Java.perform(function () {\n");
         sb.append("          try { writeAlive(); } catch (e) { sxLog('alive write error: ' + e); }\n");

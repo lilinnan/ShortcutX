@@ -411,10 +411,12 @@ public final class FridaStore {
                     combined.append(code);
                     combined.append("\n})(function (name, fn) {\n");
                     combined.append("  if (typeof fn !== 'function') throw new Error('sxExport 第二个参数必须是函数');\n");
-                    combined.append("  __sx_handlers[").append(jsQuote(ownerId + "_")).append(" + String(name)] = fn;\n");
+                    combined.append("  var __k = ").append(jsQuote(ownerId + "_")).append(" + String(name);\n");
+                    combined.append("  __sx_handlers[__k] = fn;\n");
+                    combined.append("  __sx_display_names[__k] = String(name);\n");
                     combined.append("});\n");
                     combined.append("} catch (e) {\n");
-                    combined.append("  __sxRawLog('frida ext [").append(ownerId).append("] error: ' + e + (e && e.stack ? '\\n' + e.stack : ''));\n");
+                    combined.append("  __sxRawLog('frida ext error: ' + e + (e && e.stack ? '\\n' + e.stack : ''));\n");
                     combined.append("}\n\n");
                 }
             }
