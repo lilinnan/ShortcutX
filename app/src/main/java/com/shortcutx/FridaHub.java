@@ -78,6 +78,7 @@ public final class FridaHub {
     private static final Map<String, Pending> PENDING = new ConcurrentHashMap<>();
     private static final Map<String, Long> LAST_SEEN = new ConcurrentHashMap<>();
     private static final Map<String, String> HANDLERS = new ConcurrentHashMap<>();
+    private static final Map<String, String> TABLES = new ConcurrentHashMap<>();
     private static boolean sReceiverRegistered = false;
     private static BroadcastReceiver sReceiver;
 
@@ -150,12 +151,14 @@ public final class FridaHub {
                     JSONObject obj = new JSONObject(data == null ? "{}" : data);
                     JSONArray handlers = obj.optJSONArray("handlers");
                     HANDLERS.put(pkg, handlers == null ? "[]" : handlers.toString());
+                    JSONObject tables = obj.optJSONObject("tables");
+                    if (tables != null) TABLES.put(pkg, tables.toString());
                 } catch (Throwable ignored) {
                     HANDLERS.put(pkg, "[]");
                 }
                 boolean becameAlive = prevSeen == null || (System.currentTimeMillis() - prevSeen) > 15_000;
                 if (becameAlive || !HANDLERS.get(pkg).equals(oldHandlers)) {
-                    ScriptStore.appendLog(app, "Frida 注入脚本已就绪 [" + pkg + "] handlers=" + HANDLERS.get(pkg));
+                    ScriptStore.appendLog(app, "Frida 注入脚本已就绪 [" + pkg + "]");
                 }
             } else if ("notify".equals(type)) {
                 final String text = data == null ? "" : data;
@@ -211,6 +214,7 @@ public final class FridaHub {
                 cmd.putExtra("token", token);
                 cmd.putExtra("pkg", pkg);
                 cmd.putExtra("id", id);
+                cmd.putExtra("owner", ownerScriptId == null ? "" : ownerScriptId);
                 cmd.putExtra("method", method.trim());
                 cmd.putExtra("args", normalizedArgs);
                 app.sendBroadcast(cmd);
@@ -225,7 +229,7 @@ public final class FridaHub {
             // Fallback: root-written file mailbox (HyperOS Greezer blocks broadcasts to background Apps).
             String dir = payloadDir(pkg);
             String replyPath = dir + "/reply_" + id + ".json";
-            boolean cmdWritten = writeCmdFileViaRoot(dir, id, token, method.trim(), normalizedArgs);
+            boolean cmdWritten = writeCmdFileViaRoot(dir, id, token, ownerScriptId, method.trim(), normalizedArgs);
             while (System.currentTimeMillis() < deadline) {
                 long remaining = deadline - System.currentTimeMillis();
                 if (remaining <= 0) break;
@@ -267,11 +271,12 @@ public final class FridaHub {
     // Root file mailbox
     // ---------------------------------------------------------------------
 
-    private static boolean writeCmdFileViaRoot(String dir, String id, String token, String method, String argsJson) {
+    private static boolean writeCmdFileViaRoot(String dir, String id, String token, String owner, String method, String argsJson) {
         try {
             JSONObject cmd = new JSONObject();
             cmd.put("id", id);
             cmd.put("token", token);
+            cmd.put("owner", owner == null ? "" : owner);
             cmd.put("method", method);
             cmd.put("argsJson", argsJson);
             byte[] payload = cmd.toString().getBytes(StandardCharsets.UTF_8);
@@ -361,6 +366,8 @@ public final class FridaHub {
             LAST_SEEN.put(pkg, ts);
             JSONArray handlers = alive.optJSONArray("handlers");
             if (handlers != null) HANDLERS.put(pkg, handlers.toString());
+            JSONObject tables = alive.optJSONObject("tables");
+            if (tables != null) TABLES.put(pkg, tables.toString());
         }
         return ok;
     }
@@ -406,7 +413,8 @@ public final class FridaHub {
             out.put("alive", alive);
             out.put("lastSeenAgoMs", ts == null ? -1 : Math.max(0, System.currentTimeMillis() - ts));
             String handlers = HANDLERS.get(pkg);
-            out.put("handlers", filterHandlersForOwner(handlers, ownerScriptId));
+            String tables = TABLES.get(pkg);
+            out.put("handlers", handlersForOwner(handlers, tables, ownerScriptId));
             if (!alive) {
                 out.put("hint", "启动目标 App 后注入脚本才会就绪；请确认已在 LSPosed/Vector 中把 " + pkg + " 加入 ShortcutX 作用域");
             }
@@ -420,21 +428,22 @@ public final class FridaHub {
         return out.toString();
     }
 
-    private static JSONArray filterHandlersForOwner(String handlersRaw, String ownerScriptId) {
+    private static JSONArray handlersForOwner(String handlersRaw, String tablesRaw, String ownerScriptId) {
         JSONArray result = new JSONArray();
-        if (handlersRaw == null) return result;
         try {
-            JSONArray all = new JSONArray(handlersRaw);
-            if (ownerScriptId == null || ownerScriptId.isEmpty()) {
-                return all;
+            if (handlersRaw != null) {
+                JSONArray base = new JSONArray(handlersRaw);
+                for (int i = 0; i < base.length(); i++) {
+                    result.put(base.optString(i, ""));
+                }
             }
-            String prefix = ownerScriptId + "_";
-            for (int i = 0; i < all.length(); i++) {
-                String h = all.optString(i, "");
-                if (h.startsWith("__")) {
-                    result.put(h);
-                } else if (h.startsWith(prefix)) {
-                    result.put(h.substring(prefix.length()));
+            if (ownerScriptId != null && !ownerScriptId.isEmpty() && tablesRaw != null) {
+                JSONObject tables = new JSONObject(tablesRaw);
+                JSONArray own = tables.optJSONArray(ownerScriptId);
+                if (own != null) {
+                    for (int i = 0; i < own.length(); i++) {
+                        result.put(own.optString(i, ""));
+                    }
                 }
             }
         } catch (Exception ignored) {
@@ -460,8 +469,9 @@ public final class FridaHub {
                 Long ts = LAST_SEEN.get(pkg);
                 p.put("lastSeenAgoMs", ts == null ? -1 : Math.max(0, System.currentTimeMillis() - ts));
                 String handlers = HANDLERS.get(pkg);
-                if (handlers != null) {
-                    p.put("handlers", filterHandlersForOwner(handlers, ownerScriptId));
+                String tables = TABLES.get(pkg);
+                if (handlers != null || tables != null) {
+                    p.put("handlers", handlersForOwner(handlers, tables, ownerScriptId));
                 }
             }
             out.put("ok", true);
