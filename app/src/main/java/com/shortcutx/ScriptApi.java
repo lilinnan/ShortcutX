@@ -272,6 +272,7 @@ public class ScriptApi {
                 org.json.JSONObject o = (org.json.JSONObject) rawOptions;
                 n.confirmText = o.optString("confirmText", "");
                 n.cancelText = o.optString("cancelText", "");
+                n.confirmDisabled = o.optBoolean("confirmDisabled", false);
                 n.onCancel = o.optString("onCancel", "close");
                 n.onConfirm = o.optString("onConfirm", "close");
                 n.value = firstNonEmpty(o.optString("confirmValue", ""), o.optString("value", ""), n.confirmText);
@@ -281,6 +282,7 @@ public class ScriptApi {
                 org.mozilla.javascript.Scriptable s = (org.mozilla.javascript.Scriptable) rawOptions;
                 n.confirmText = jsPropString(s, "confirmText");
                 n.cancelText = jsPropString(s, "cancelText");
+                n.confirmDisabled = jsPropBool(s, "confirmDisabled", false);
                 String oc = jsPropString(s, "onCancel");
                 n.onCancel = oc.isEmpty() ? "close" : oc;
                 String ok = jsPropString(s, "onConfirm");
@@ -642,6 +644,17 @@ public class ScriptApi {
         OverlayDialogActivity.dismissActiveLoading();
     }
 
+    /** Live-updates the currently open api.menu/menuEx root title, items, and options in-place. */
+    public void updateMenu(String title, Object rawItems) {
+        updateMenu(title, rawItems, null);
+    }
+
+    public void updateMenu(String title, Object rawItems, Object rawOptions) {
+        java.util.List<OverlayDialogActivity.MenuNode> roots = parseMenuNodes(rawItems, 1);
+        OverlayDialogActivity.MenuNode rootOpts = parseRootMenuOptions(title, rawOptions);
+        OverlayDialogActivity.updateActiveMenu(title, roots.isEmpty() ? null : roots, rootOpts);
+    }
+
     /** Shows a non-blocking horizontal progress bar popup (0..max). */
     public void showProgress(String title, int max, String message) {
         String safeTitle = (title == null ? "执行进度" : title).replace("'", "'\\''");
@@ -848,6 +861,34 @@ public class ScriptApi {
     // =========================================================================
     // 3. Shell & Screen / Input Automation
     // =========================================================================
+
+    /** Runs a root command in the global mount namespace (`su -mm -c`), allowing direct access to /data/data/<pkg>. */
+    public String shellMaster(String command) {
+        if (command == null || command.trim().isEmpty()) {
+            return "";
+        }
+        Process process = null;
+        try {
+            process = new ProcessBuilder("su", "-mm", "-c", command)
+                    .redirectErrorStream(true)
+                    .start();
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(line);
+                }
+            }
+            process.waitFor();
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            log("shellMaster error: " + t.getMessage());
+            return "";
+        } finally {
+            if (process != null) process.destroy();
+        }
+    }
 
     public String shell(String command) {
         if (command == null || command.trim().isEmpty()) {
@@ -1122,6 +1163,101 @@ public class ScriptApi {
 
     public String httpPost(String urlStr, String body, String headersJson) {
         return httpRequest("POST", urlStr, body, headersJson);
+    }
+
+    public String httpUpload(String urlStr, String filePath, String fileField) {
+        return httpUpload(urlStr, filePath, fileField, null, null);
+    }
+
+    public String httpUpload(String urlStr, String filePath, String fileField, String formFieldsJson) {
+        return httpUpload(urlStr, filePath, fileField, formFieldsJson, null);
+    }
+
+    /** Uploads a local file using multipart/form-data. Returns raw HTTP response body. */
+    public String httpUpload(String urlStr, String filePath, String fileField, String formFieldsJson, String headersJson) {
+        if (filePath == null || filePath.trim().isEmpty()) return "";
+        File file = new File(filePath);
+        if (!file.exists()) {
+            log("httpUpload file not found: " + filePath);
+            return "";
+        }
+        String field = (fileField == null || fileField.trim().isEmpty()) ? "file" : fileField.trim();
+        String boundary = "----ShortcutX" + System.nanoTime();
+        String lineEnd = "\r\n";
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            if (headersJson != null && !headersJson.trim().isEmpty()) {
+                JSONObject hObj = new JSONObject(headersJson);
+                Iterator<String> keys = hObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    conn.setRequestProperty(k, hObj.optString(k, ""));
+                }
+            }
+            try (java.io.DataOutputStream dos = new java.io.DataOutputStream(conn.getOutputStream())) {
+                if (formFieldsJson != null && !formFieldsJson.trim().isEmpty()) {
+                    JSONObject fObj = new JSONObject(formFieldsJson);
+                    Iterator<String> keys = fObj.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        dos.writeBytes("--" + boundary + lineEnd);
+                        dos.writeBytes("Content-Disposition: form-data; name=\"" + k + "\"" + lineEnd + lineEnd);
+                        dos.write(fObj.optString(k, "").getBytes(StandardCharsets.UTF_8));
+                        dos.writeBytes(lineEnd);
+                    }
+                }
+                dos.writeBytes("--" + boundary + lineEnd);
+                dos.write(("Content-Disposition: form-data; name=\"" + field + "\"; filename=\"" + file.getName() + "\"" + lineEnd)
+                        .getBytes(StandardCharsets.UTF_8));
+                String mime = guessMime(file.getName());
+                dos.writeBytes("Content-Type: " + mime + lineEnd + lineEnd);
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = fis.read(buf)) != -1) {
+                        dos.write(buf, 0, n);
+                    }
+                }
+                dos.writeBytes(lineEnd + "--" + boundary + "--" + lineEnd);
+                dos.flush();
+            }
+            int code = conn.getResponseCode();
+            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (is == null) return "";
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(line);
+                }
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            log("httpUpload error: " + t.getMessage());
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String guessMime(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".txt") || lower.endsWith(".log")) return "text/plain";
+        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        return "application/octet-stream";
     }
 
     private String httpRequest(String method, String urlStr, String body, String headersJson) {
@@ -1754,6 +1890,11 @@ public class ScriptApi {
      * Calls the configured OpenAI-compatible Chat Completions endpoint.
      * Credentials are read from isolated AiConfigStore (not accessible to JS via api.storeGet).
      */
+    /** Single-argument convenience overload for text-only AI chat. */
+    public String openAiChat(String prompt) {
+        return openAiChat(prompt, "");
+    }
+
     public String openAiChat(String prompt, String imagePath) {
         String apiKey = AiConfigStore.getApiKey(mContext);
         if (apiKey.isEmpty()) {

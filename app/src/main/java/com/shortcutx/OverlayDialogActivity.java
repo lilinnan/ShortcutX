@@ -98,7 +98,24 @@ public class OverlayDialogActivity extends Activity {
     public static final String EXTRA_MAX = "max";
 
     private static volatile WeakReference<OverlayDialogActivity> sActiveLoader = new WeakReference<>(null);
+    private static volatile WeakReference<OverlayDialogActivity> sActiveMenu = new WeakReference<>(null);
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
+    /** Live-updates the currently open api.menu/menuEx root list & options in-place (zero flicker). */
+    public static void updateActiveMenu(final String title, final List<MenuNode> items, final MenuNode rootOptions) {
+        MAIN_HANDLER.post(() -> {
+            OverlayDialogActivity act = sActiveMenu.get();
+            if (act == null || act.isFinishing() || act.isDestroyed() || act.mTreeStack.isEmpty()) return;
+            LevelFrame oldRoot = act.mTreeStack.get(0);
+            String newTitle = (title != null && !title.isEmpty()) ? title : oldRoot.title;
+            List<MenuNode> newItems = items != null ? items : oldRoot.items;
+            MenuNode newMeta = rootOptions != null ? rootOptions : oldRoot.meta;
+            act.mTreeStack.set(0, new LevelFrame(newTitle, newItems, newMeta));
+            if (act.mTreeStack.size() == 1 && act.mEditingNode == null) {
+                act.renderTreeLevel(0);
+            }
+        });
+    }
 
     public static void updateActiveLoading(final String message, final String title) {
         MAIN_HANDLER.post(() -> {
@@ -187,6 +204,7 @@ public class OverlayDialogActivity extends Activity {
         public String onCancel;
         public String confirmText;
         public String cancelText;
+        public boolean confirmDisabled = false;
         public boolean multiline = true;
         public double min = 0;
         public double max = 100;
@@ -341,6 +359,7 @@ public class OverlayDialogActivity extends Activity {
         mCard.setClickable(true);
 
         if (MODE_TREE_MENU.equals(mode)) {
+            sActiveMenu = new WeakReference<>(this);
             buildTreeMenuContent(title == null || title.isEmpty() ? "请选择" : title);
         } else if (MODE_LOADING.equals(mode)) {
             mCancelable = false;
@@ -1002,8 +1021,16 @@ public class OverlayDialogActivity extends Activity {
             });
             mTreeFooter.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             mTreeFooter.addView(verticalDivider());
-            TextView okBtn = makeModalAction(okLabel, ThemeManager.accent(mLight), true);
+            final boolean disabled = node != null && node.confirmDisabled;
+            TextView okBtn = makeModalAction(
+                    okLabel,
+                    disabled ? ThemeManager.textMuted(mLight) : ThemeManager.accent(mLight),
+                    !disabled
+            );
+            okBtn.setEnabled(!disabled);
+            okBtn.setAlpha(disabled ? 0.55f : 1f);
             okBtn.setOnClickListener(v -> {
+                if (disabled) return;
                 hideKeyboard(mActiveTreeInput);
                 if (onConfirm != null) onConfirm.run();
             });
@@ -2146,6 +2173,7 @@ public class OverlayDialogActivity extends Activity {
             mCountdownTick = null;
         }
         if (sActiveLoader.get() == this) sActiveLoader = new WeakReference<>(null);
+        if (sActiveMenu.get() == this) sActiveMenu = new WeakReference<>(null);
         deliverIfNeeded();
         super.onDestroy();
     }

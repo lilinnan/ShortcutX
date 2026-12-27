@@ -80,7 +80,8 @@ function main(ctx) {
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
   - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
   - **根页面与子菜单底部按钮栏（第 3 参数 `options`）**：
-    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, onCancel? }`；配置 `confirmText` 后，根列表底部会并排显示原生 `[ 取消 | confirmText ]`，点击右侧确认直接关闭并把 `confirmValue` 与全部 `values` 一起返回！子菜单节点本身也可写 `confirmText` / `cancelText`。
+    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, confirmDisabled?, onCancel? }`；配置 `confirmText` 后，根列表底部会并排显示原生 `[ 取消 | confirmText ]`，点击右侧确认直接关闭并把 `confirmValue` 与全部 `values` 一起返回！子菜单节点本身也可写 `confirmText` / `cancelText` / `confirmDisabled`。
+    - **`menuEx` 返回约定**：`type: "form"` 暂存进 `values` 时为**扁平写入** `values[field.key] = value`；也可调用 `api.updateMenu(title, items, options?)` 原地无闪屏刷新当前打开的根列表页。
   - **自定义确定/取消行为**（任意节点可选字段）：
     - `onConfirm`: `"close"`（默认，关闭并返回） | `"back"`（暂存新值并更新上级列表右侧预览，返回上一级继续配置，最后由提交项统一通过 `values` 对象带回全部已改值） | `"stay"`（开关原地翻转不关闭）
     - `onCancel`: `"back"`（子级/编辑页默认：返回上一级，按钮自动显示「返回」） | `"close"`（根级默认：关闭整个弹窗，按钮显示「取消」）
@@ -93,6 +94,10 @@ function main(ctx) {
   - `api.showImage(imagePath, title?, message?)`：本地图片/截图预览确认弹窗，返回布尔值
   - `api.countdown(title, message, seconds)`：倒计时自动执行弹窗，点取消返回 `false`
   - `api.form(title, fields)`：单页多字段表单（`input`/`password`/`number`/`decimal`/`switch`/`slider`），返回 JSON 对象字符串 `{ key: value, ... }`，取消返回 `""`
+- 网络与 Shell 补充：
+  - `api.httpUpload(url, filePath, fileField, formFieldsJson?, headersJson?)`：原生 `multipart/form-data` 上传文件
+  - `api.shell(cmd)` 运行在 App 隔离 mount namespace；若需访问其他 App 的 `/data/data/<pkg>`，请改用 `api.shellMaster(cmd)`（`su -mm -c`）
+  - `api.openAiChat(prompt)` 支持单参数调用（第 2 参数 `imagePath` 可选）
 - **Rhino ES6 限制**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
   **禁止** `async/await`、可选链 `?.`、空值合并 `??`、`console.log`、`setTimeout`、`Promise`、ES2020+ 新语法。
   等待用 `api.sleep(毫秒)`；写日志用 `api.log()`。
@@ -116,7 +121,7 @@ function main(ctx) {
 | DELETE | `/api/scripts/{id}` | 删除脚本 |
 | POST | `/api/scripts/{id}/run` | 运行已保存脚本：`{triggerAction?, foregroundApp?, isScreenLocked?}` |
 | POST | `/api/run` | 试运行临时脚本（不保存）：`{code, triggerAction?, foregroundApp?, isScreenLocked?}` |
-| GET | `/api/logs?limit=50` | 最近运行日志（最新在前） |
+| GET | `/api/logs?limit=50&scriptId=&level=` | 最近运行日志（兼容 `logs: string[]`，新增结构化 `items: [{time,scriptId,level,message,raw}]`，支持按 `scriptId`/`level` 过滤） |
 | DELETE | `/api/logs` | 清空日志 |
 
 `/run` 返回结构：

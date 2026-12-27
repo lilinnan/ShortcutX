@@ -410,12 +410,51 @@ public final class ApiServer {
             } catch (Throwable ignored) {
             }
             if (limit <= 0) limit = 50;
+            String filterScriptId = req.query("scriptId", "").trim();
+            String filterLevel = req.query("level", "").trim().toLowerCase(Locale.ROOT);
+
             List<String> logs = ScriptStore.getLogs(mContext);
-            JSONArray arr = new JSONArray();
-            for (int i = 0; i < logs.size() && i < limit; i++) arr.put(logs.get(i));
+            JSONArray rawArr = new JSONArray();
+            JSONArray itemsArr = new JSONArray();
+            java.util.regex.Pattern timePat = java.util.regex.Pattern.compile("^\\[([^\\]]+)\\]\\s*(.*)$");
+            java.util.regex.Pattern idPat = java.util.regex.Pattern.compile("(shortcutx_[a-zA-Z0-9_]+)");
+
+            for (int i = 0; i < logs.size() && rawArr.length() < limit; i++) {
+                String raw = logs.get(i);
+                String time = "";
+                String msg = raw;
+                java.util.regex.Matcher tm = timePat.matcher(raw);
+                if (tm.find()) {
+                    time = tm.group(1);
+                    msg = tm.group(2);
+                }
+                String scriptId = "";
+                java.util.regex.Matcher im = idPat.matcher(raw);
+                if (im.find()) scriptId = im.group(1);
+
+                String level = "info";
+                if (raw.contains("异常") || raw.contains("error") || raw.contains("Exception") || raw.contains("失败")) {
+                    level = "error";
+                } else if (raw.contains("警告") || raw.contains("warn")) {
+                    level = "warn";
+                }
+
+                if (!filterScriptId.isEmpty() && !filterScriptId.equals(scriptId)) continue;
+                if (!filterLevel.isEmpty() && !filterLevel.equals(level)) continue;
+
+                rawArr.put(raw);
+                JSONObject item = new JSONObject();
+                item.put("time", time);
+                item.put("scriptId", scriptId);
+                item.put("level", level);
+                item.put("message", msg);
+                item.put("raw", raw);
+                itemsArr.put(item);
+            }
             JSONObject o = ok();
-            o.put("count", arr.length());
-            o.put("logs", arr);
+            o.put("count", rawArr.length());
+            o.put("logs", rawArr);
+            o.put("items", itemsArr);
             return o;
         }
 
