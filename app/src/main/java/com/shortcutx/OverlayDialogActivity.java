@@ -1675,14 +1675,20 @@ public class OverlayDialogActivity extends Activity {
                 final String label = opts.get(i);
                 final LinearLayout row = UiKit.makeListRow(
                         this, mLight, label, null,
-                        selected.contains(label) ? "✓" : "",
-                        ThemeManager.accent(mLight), false
+                        null, ThemeManager.accent(mLight), false
                 );
+                final TextView mark = new TextView(this);
+                mark.setText(selected.contains(label) ? "✓" : "");
+                mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                mark.setTypeface(Typeface.DEFAULT_BOLD);
+                mark.setTextColor(ThemeManager.accent(mLight));
+                mark.setGravity(Gravity.CENTER);
+                mark.setMinWidth(UiKit.dp(this, 22));
+                row.addView(mark);
                 row.setOnClickListener(v -> {
                     if (selected.contains(label)) selected.remove(label);
                     else selected.add(label);
-                    TextView mark = (TextView) row.getChildAt(row.getChildCount() - 1);
-                    if (mark != null) mark.setText(selected.contains(label) ? "✓" : "");
+                    mark.setText(selected.contains(label) ? "✓" : "");
                 });
                 mTreeListContainer.addView(row);
             }
