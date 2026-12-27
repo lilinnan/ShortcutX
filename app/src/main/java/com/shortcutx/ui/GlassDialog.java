@@ -65,11 +65,13 @@ public final class GlassDialog {
         if (!TextUtils.isEmpty(title)) {
             TextView t = new TextView(ctx);
             t.setText(title);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            t.setTypeface(Typeface.DEFAULT_BOLD);
-            t.setTextColor(ThemeManager.textPrimary(light));
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            t.setTextColor(ThemeManager.textMuted(light));
             t.setGravity(Gravity.CENTER);
-            t.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 16), UiKit.dp(ctx, 18), UiKit.dp(ctx, 14));
+            t.setBackgroundColor(light ? 0x06000000 : 0x0CFFFFFF);
+            t.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 12), UiKit.dp(ctx, 18), UiKit.dp(ctx, 12));
+            t.setMaxLines(2);
+            t.setEllipsize(TextUtils.TruncateAt.END);
             card.addView(t);
             card.addView(hairline(ctx, light));
         }
