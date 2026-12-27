@@ -355,8 +355,14 @@ public final class FridaHub {
         return ts != null && (System.currentTimeMillis() - ts) < ALIVE_WINDOW_MS;
     }
 
-    /** Liveness check that also consults the alive.json heartbeat file (may run su; call off UI thread). */
+    /** Liveness check combining process existence (pidof), heartbeat memory cache, and alive.json (may run su; call off UI thread). */
     static boolean isAliveChecked(Context context, String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) return false;
+        SuResult pr = su("pidof " + shQuote(pkg.trim()), null);
+        if (pr.code != 0 || pr.out == null || pr.out.trim().isEmpty()) {
+            LAST_SEEN.remove(pkg);
+            return false;
+        }
         if (isAlive(context, pkg)) return true;
         JSONObject alive = readAliveFile(pkg);
         if (alive == null) return false;
