@@ -37,7 +37,9 @@ public class JsEditorLanguage extends EmptyLanguage {
             {"api.log", "api.log(\"\")", "写入运行日志"},
             {"api.notify", "api.notify(\"标题\", \"内容\")", "发送系统通知"},
             {"api.alert", "api.alert(\"标题\", \"内容\")", "弹出提示弹窗（免悬浮窗权限）"},
-            {"api.choose", "api.choose(\"请选择\", [\"选项1\", \"选项2\"])", "弹出选择菜单返回索引"},
+            {"api.choose", "api.choose(\"请选择\", [\"选项1\", \"选项2\"])", "弹出单级选择菜单返回索引"},
+            {"api.menu", "api.menu(\"标题\", [{ title: \"分组\", children: [{ title: \"选项\", value: \"v1\" }] }])", "弹出自定义多级列表弹窗（最多3级），返回选中 value"},
+            {"api.menuEx", "api.menuEx(\"标题\", [{ title: \"分组\", children: [{ title: \"选项\", value: \"v1\" }] }])", "弹出多级列表弹窗（最多3级），返回 JSON {value,title,path}"},
             {"api.sleep", "api.sleep(500)", "延时等待（毫秒）"},
             {"api.vibrate", "api.vibrate(40)", "震动反馈（毫秒）"},
             // Clipboard

@@ -182,6 +182,171 @@ public class ScriptApi {
         return pending.choice.get();
     }
 
+    /**
+     * Shows a centered custom Liquid Glass multi-level menu (up to 3 levels deep).
+     * Accepts a JS Array of items (or JSON array string). Each item can be:
+     * - String shorthand (title = value)
+     * - Object { title, subtitle?, right?, value?, children?: [...] }
+     * Returns the chosen item's value (or title if value omitted), or "" if cancelled.
+     */
+    public String menu(final String title, final Object rawItems) {
+        String json = menuEx(title, rawItems);
+        if (json == null || json.isEmpty()) return "";
+        try {
+            return new org.json.JSONObject(json).optString("value", "");
+        } catch (Throwable t) {
+            return json;
+        }
+    }
+
+    /**
+     * Same as {@link #menu(String, Object)}, but returns a JSON string:
+     * {@code {"value":"...","title":"...","path":["一级","二级","三级"]}}, or "" if cancelled.
+     */
+    public String menuEx(final String title, final Object rawItems) {
+        java.util.List<OverlayDialogActivity.MenuNode> roots = parseMenuNodes(rawItems, 1);
+        if (roots.isEmpty()) return "";
+
+        String reqId = "m_" + System.nanoTime();
+        OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.registerMenu(reqId, roots);
+        String safeTitle = (title == null ? "请选择" : title).replace("'", "'\\''");
+        String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
+                + " -f 0x10080000"
+                + " --es mode " + OverlayDialogActivity.MODE_TREE_MENU
+                + " --es req_id '" + reqId + "'"
+                + " --es title '" + safeTitle + "'");
+        if (out.contains("Error")) {
+            OverlayDialogActivity.finishResult(reqId, -1, null);
+            toast("弹窗启动失败");
+            return "";
+        }
+        try {
+            pending.latch.await(120, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return pending.choice.get() == 1 && pending.text != null ? pending.text : "";
+    }
+
+    private java.util.List<OverlayDialogActivity.MenuNode> parseMenuNodes(Object raw, int depth) {
+        java.util.List<OverlayDialogActivity.MenuNode> out = new java.util.ArrayList<>();
+        if (raw == null || depth > OverlayDialogActivity.MAX_MENU_DEPTH) return out;
+        try {
+            if (raw instanceof CharSequence) {
+                String s = raw.toString().trim();
+                if (s.startsWith("[")) {
+                    org.json.JSONArray arr = new org.json.JSONArray(s);
+                    for (int i = 0; i < arr.length(); i++) {
+                        OverlayDialogActivity.MenuNode n = parseMenuNode(arr.opt(i), depth);
+                        if (n != null) out.add(n);
+                    }
+                }
+                return out;
+            }
+            if (raw instanceof org.json.JSONArray) {
+                org.json.JSONArray arr = (org.json.JSONArray) raw;
+                for (int i = 0; i < arr.length(); i++) {
+                    OverlayDialogActivity.MenuNode n = parseMenuNode(arr.opt(i), depth);
+                    if (n != null) out.add(n);
+                }
+                return out;
+            }
+            if (raw instanceof org.mozilla.javascript.NativeArray) {
+                org.mozilla.javascript.NativeArray na = (org.mozilla.javascript.NativeArray) raw;
+                int len = (int) na.getLength();
+                for (int i = 0; i < len; i++) {
+                    OverlayDialogActivity.MenuNode n = parseMenuNode(na.get(i, na), depth);
+                    if (n != null) out.add(n);
+                }
+                return out;
+            }
+            if (raw instanceof Object[]) {
+                for (Object item : (Object[]) raw) {
+                    OverlayDialogActivity.MenuNode n = parseMenuNode(item, depth);
+                    if (n != null) out.add(n);
+                }
+                return out;
+            }
+            if (raw instanceof java.util.List) {
+                for (Object item : (java.util.List<?>) raw) {
+                    OverlayDialogActivity.MenuNode n = parseMenuNode(item, depth);
+                    if (n != null) out.add(n);
+                }
+            }
+        } catch (Throwable t) {
+            log("menu 解析失败: " + t.getMessage());
+        }
+        return out;
+    }
+
+    private OverlayDialogActivity.MenuNode parseMenuNode(Object item, int depth) {
+        if (item == null || item == org.mozilla.javascript.Context.getUndefinedValue()
+                || item == org.mozilla.javascript.Scriptable.NOT_FOUND) {
+            return null;
+        }
+        if (item instanceof CharSequence) {
+            String s = item.toString();
+            OverlayDialogActivity.MenuNode n = new OverlayDialogActivity.MenuNode();
+            n.title = s;
+            n.value = s;
+            return n;
+        }
+        if (item instanceof org.json.JSONObject) {
+            org.json.JSONObject o = (org.json.JSONObject) item;
+            OverlayDialogActivity.MenuNode n = new OverlayDialogActivity.MenuNode();
+            n.title = firstNonEmpty(o.optString("title", ""), o.optString("name", ""), o.optString("label", ""));
+            if (n.title.isEmpty()) return null;
+            n.subtitle = firstNonEmpty(o.optString("subtitle", ""), o.optString("desc", ""), "");
+            if (n.subtitle.isEmpty()) n.subtitle = null;
+            n.rightText = firstNonEmpty(o.optString("right", ""), o.optString("rightText", ""), o.optString("badge", ""));
+            if (n.rightText.isEmpty()) n.rightText = null;
+            n.value = o.optString("value", "");
+            if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
+                Object ch = o.opt("children");
+                if (ch == null) ch = o.opt("items");
+                java.util.List<OverlayDialogActivity.MenuNode> subs = parseMenuNodes(ch, depth + 1);
+                if (!subs.isEmpty()) n.children = subs;
+            }
+            return n;
+        }
+        if (item instanceof org.mozilla.javascript.Scriptable) {
+            org.mozilla.javascript.Scriptable s = (org.mozilla.javascript.Scriptable) item;
+            OverlayDialogActivity.MenuNode n = new OverlayDialogActivity.MenuNode();
+            n.title = firstNonEmpty(jsPropString(s, "title"), jsPropString(s, "name"), jsPropString(s, "label"));
+            if (n.title.isEmpty()) return null;
+            String sub = firstNonEmpty(jsPropString(s, "subtitle"), jsPropString(s, "desc"), "");
+            n.subtitle = sub.isEmpty() ? null : sub;
+            String rt = firstNonEmpty(jsPropString(s, "right"), jsPropString(s, "rightText"), jsPropString(s, "badge"));
+            n.rightText = rt.isEmpty() ? null : rt;
+            n.value = jsPropString(s, "value");
+            if (depth < OverlayDialogActivity.MAX_MENU_DEPTH) {
+                Object ch = s.get("children", s);
+                if (ch == null || ch == org.mozilla.javascript.Scriptable.NOT_FOUND) {
+                    ch = s.get("items", s);
+                }
+                java.util.List<OverlayDialogActivity.MenuNode> subs = parseMenuNodes(ch, depth + 1);
+                if (!subs.isEmpty()) n.children = subs;
+            }
+            return n;
+        }
+        return null;
+    }
+
+    private String jsPropString(org.mozilla.javascript.Scriptable s, String key) {
+        Object v = s.get(key, s);
+        if (v == null || v == org.mozilla.javascript.Scriptable.NOT_FOUND
+                || v == org.mozilla.javascript.Context.getUndefinedValue()) {
+            return "";
+        }
+        return String.valueOf(v);
+    }
+
+    private String firstNonEmpty(String a, String b, String c) {
+        if (a != null && !a.isEmpty()) return a;
+        if (b != null && !b.isEmpty()) return b;
+        return c == null ? "" : c;
+    }
+
     private String[] toStringArray(Object raw) {
         if (raw instanceof String[]) {
             return (String[]) raw;

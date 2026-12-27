@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -21,9 +22,15 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.shortcutx.ui.NavIconView;
 import com.shortcutx.ui.ThemeManager;
 import com.shortcutx.ui.UiKit;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -31,7 +38,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * WeChat × Liquid Glass translucent modal dialog for `api.alert()`, `api.choose()`,
- * `api.confirm()`, `api.prompt()`, and multi-script shortcut menus.
+ * `api.confirm()`, `api.prompt()`, `api.menu()` (up to 3-level hierarchical menu),
+ * and multi-script shortcut menus.
  */
 public class OverlayDialogActivity extends Activity {
 
@@ -47,6 +55,27 @@ public class OverlayDialogActivity extends Activity {
     public static final String MODE_CHOOSE = "choose";
     public static final String MODE_CONFIRM = "confirm";
     public static final String MODE_PROMPT = "prompt";
+    public static final String MODE_TREE_MENU = "tree_menu";
+
+    public static final int MAX_MENU_DEPTH = 3;
+
+    public static final class MenuNode {
+        public String title;
+        public String subtitle;
+        public String rightText;
+        public String value;
+        public List<MenuNode> children;
+    }
+
+    private static final class LevelFrame {
+        final String title;
+        final List<MenuNode> items;
+
+        LevelFrame(String title, List<MenuNode> items) {
+            this.title = title;
+            this.items = items;
+        }
+    }
 
     private static final Map<String, PendingResult> PENDING = new ConcurrentHashMap<>();
 
@@ -54,12 +83,24 @@ public class OverlayDialogActivity extends Activity {
         public final CountDownLatch latch = new CountDownLatch(1);
         public final AtomicInteger choice = new AtomicInteger(-1);
         public volatile String text = null;
+        public volatile List<MenuNode> menuRoots = null;
     }
 
     public static PendingResult register(String reqId) {
         PendingResult pr = new PendingResult();
         PENDING.put(reqId, pr);
         return pr;
+    }
+
+    public static PendingResult registerMenu(String reqId, List<MenuNode> roots) {
+        PendingResult pr = new PendingResult();
+        pr.menuRoots = roots;
+        PENDING.put(reqId, pr);
+        return pr;
+    }
+
+    public static PendingResult peekPending(String reqId) {
+        return reqId == null ? null : PENDING.get(reqId);
     }
 
     public static void finishResult(String reqId, int index) {
@@ -82,6 +123,14 @@ public class OverlayDialogActivity extends Activity {
     private boolean mClosing = false;
     private FrameLayout mRoot;
     private LinearLayout mCard;
+
+    // Tree menu navigation state
+    private final List<LevelFrame> mTreeStack = new ArrayList<>();
+    private FrameLayout mTreeBackWrap;
+    private TextView mTreeTitleView;
+    private TextView mTreeCrumbView;
+    private LinearLayout mTreeListContainer;
+    private ScrollView mTreeScroll;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,131 +178,316 @@ public class OverlayDialogActivity extends Activity {
         UiKit.applyRoundedOutline(mCard, UiKit.dp(this, 18));
         mCard.setClickable(true);
 
-        TextView titleView = new TextView(this);
-        titleView.setText(title == null || title.isEmpty() ? "ShortcutX" : title);
-        titleView.setTextColor(ThemeManager.textPrimary(mLight));
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        titleView.setTypeface(Typeface.DEFAULT_BOLD);
-        titleView.setGravity(Gravity.CENTER);
-        titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 12));
-        mCard.addView(titleView);
-
-        if (MODE_CHOOSE.equals(mode) && items != null) {
-            mCard.addView(fullDivider());
-
-            ScrollView scroll = new ScrollView(this);
-            LinearLayout list = new LinearLayout(this);
-            list.setOrientation(LinearLayout.VERTICAL);
-
-            for (int i = 0; i < items.length; i++) {
-                if (i > 0) list.addView(fullDivider());
-                final int idx = i;
-                TextView row = new TextView(this);
-                row.setText(items[i]);
-                row.setTextColor(ThemeManager.textPrimary(mLight));
-                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                row.setGravity(Gravity.CENTER);
-                row.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 14));
-                UiKit.applyPressEffect(row, mLight);
-                row.setOnClickListener(v -> finishWithAnimation(idx));
-                list.addView(row);
-            }
-            scroll.addView(list);
-            mCard.addView(scroll, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            mCard.addView(fullDivider());
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
-            cancelBtn.setOnClickListener(v -> finishWithAnimation(-1));
-            mCard.addView(cancelBtn);
-        } else if (MODE_CONFIRM.equals(mode)) {
-            TextView msgView = new TextView(this);
-            msgView.setText(message == null ? "" : message);
-            msgView.setTextColor(ThemeManager.textSecondary(mLight));
-            msgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            msgView.setGravity(Gravity.CENTER);
-            msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 18));
-            mCard.addView(msgView);
-
-            mCard.addView(fullDivider());
-            LinearLayout btnRow = new LinearLayout(this);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
-            cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
-            btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            View vSep = new View(this);
-            vSep.setBackgroundColor(ThemeManager.divider(mLight));
-            btnRow.addView(vSep, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
-
-            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
-            okBtn.setOnClickListener(v -> finishWithAnimation(1));
-            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            mCard.addView(btnRow);
-        } else if (MODE_PROMPT.equals(mode)) {
-            final EditText input = new EditText(this);
-            String hint = getIntent().getStringExtra(EXTRA_HINT);
-            String defText = getIntent().getStringExtra(EXTRA_DEFAULT);
-            input.setHint(hint == null ? "请输入" : hint);
-            input.setHintTextColor(ThemeManager.textMuted(mLight));
-            input.setTextColor(ThemeManager.textPrimary(mLight));
-            input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            input.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
-            input.setBackground(UiKit.glassSurface(this,
-                    mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
-                    mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
-                    ThemeManager.divider(mLight), 10));
-            if (defText != null) {
-                input.setText(defText);
-                input.setSelection(defText.length());
-            }
-            LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            inLp.setMargins(UiKit.dp(this, 18), 0, UiKit.dp(this, 18), UiKit.dp(this, 16));
-            mCard.addView(input, inLp);
-
-            mCard.addView(fullDivider());
-            LinearLayout btnRow = new LinearLayout(this);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
-            cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
-            btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            View vSep = new View(this);
-            vSep.setBackgroundColor(ThemeManager.divider(mLight));
-            btnRow.addView(vSep, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
-
-            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
-            okBtn.setOnClickListener(v -> finishWithAnimation(1, input.getText().toString()));
-            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            mCard.addView(btnRow);
+        if (MODE_TREE_MENU.equals(mode)) {
+            buildTreeMenuContent(title == null || title.isEmpty() ? "请选择" : title);
         } else {
-            ScrollView msgScroll = new ScrollView(this);
-            TextView msgView = new TextView(this);
-            msgView.setText(message == null ? "" : message);
-            msgView.setTextColor(ThemeManager.textSecondary(mLight));
-            msgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            msgView.setLineSpacing(UiKit.dp(this, 3), 1f);
-            msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 18));
-            msgScroll.addView(msgView);
-            mCard.addView(msgScroll, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView titleView = new TextView(this);
+            titleView.setText(title == null || title.isEmpty() ? "ShortcutX" : title);
+            titleView.setTextColor(ThemeManager.textPrimary(mLight));
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            titleView.setTypeface(Typeface.DEFAULT_BOLD);
+            titleView.setGravity(Gravity.CENTER);
+            titleView.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 12));
+            mCard.addView(titleView);
 
-            mCard.addView(fullDivider());
-            TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
-            okBtn.setOnClickListener(v -> finishWithAnimation(0));
-            mCard.addView(okBtn);
+            if (MODE_CHOOSE.equals(mode) && items != null) {
+                mCard.addView(fullDivider());
+
+                ScrollView scroll = new ScrollView(this);
+                LinearLayout list = new LinearLayout(this);
+                list.setOrientation(LinearLayout.VERTICAL);
+
+                for (int i = 0; i < items.length; i++) {
+                    if (i > 0) list.addView(fullDivider());
+                    final int idx = i;
+                    TextView row = new TextView(this);
+                    row.setText(items[i]);
+                    row.setTextColor(ThemeManager.textPrimary(mLight));
+                    row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                    row.setGravity(Gravity.CENTER);
+                    row.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 14));
+                    UiKit.applyPressEffect(row, mLight);
+                    row.setOnClickListener(v -> finishWithAnimation(idx));
+                    list.addView(row);
+                }
+                scroll.addView(list);
+                mCard.addView(scroll, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                mCard.addView(fullDivider());
+                TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+                cancelBtn.setOnClickListener(v -> finishWithAnimation(-1));
+                mCard.addView(cancelBtn);
+            } else if (MODE_CONFIRM.equals(mode)) {
+                TextView msgView = new TextView(this);
+                msgView.setText(message == null ? "" : message);
+                msgView.setTextColor(ThemeManager.textSecondary(mLight));
+                msgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                msgView.setGravity(Gravity.CENTER);
+                msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 18));
+                mCard.addView(msgView);
+
+                mCard.addView(fullDivider());
+                LinearLayout btnRow = new LinearLayout(this);
+                btnRow.setOrientation(LinearLayout.HORIZONTAL);
+                TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+                cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
+                btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                View vSep = new View(this);
+                vSep.setBackgroundColor(ThemeManager.divider(mLight));
+                btnRow.addView(vSep, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+                okBtn.setOnClickListener(v -> finishWithAnimation(1));
+                btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                mCard.addView(btnRow);
+            } else if (MODE_PROMPT.equals(mode)) {
+                final EditText input = new EditText(this);
+                String hint = getIntent().getStringExtra(EXTRA_HINT);
+                String defText = getIntent().getStringExtra(EXTRA_DEFAULT);
+                input.setHint(hint == null ? "请输入" : hint);
+                input.setHintTextColor(ThemeManager.textMuted(mLight));
+                input.setTextColor(ThemeManager.textPrimary(mLight));
+                input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                input.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+                input.setBackground(UiKit.glassSurface(this,
+                        mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
+                        mLight ? 0xFFF2F3F5 : 0x1AFFFFFF,
+                        ThemeManager.divider(mLight), 10));
+                if (defText != null) {
+                    input.setText(defText);
+                    input.setSelection(defText.length());
+                }
+                LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                inLp.setMargins(UiKit.dp(this, 18), 0, UiKit.dp(this, 18), UiKit.dp(this, 16));
+                mCard.addView(input, inLp);
+
+                mCard.addView(fullDivider());
+                LinearLayout btnRow = new LinearLayout(this);
+                btnRow.setOrientation(LinearLayout.HORIZONTAL);
+                TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+                cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
+                btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                View vSep = new View(this);
+                vSep.setBackgroundColor(ThemeManager.divider(mLight));
+                btnRow.addView(vSep, new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+                okBtn.setOnClickListener(v -> finishWithAnimation(1, input.getText().toString()));
+                btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                mCard.addView(btnRow);
+            } else {
+                ScrollView msgScroll = new ScrollView(this);
+                TextView msgView = new TextView(this);
+                msgView.setText(message == null ? "" : message);
+                msgView.setTextColor(ThemeManager.textSecondary(mLight));
+                msgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                msgView.setLineSpacing(UiKit.dp(this, 3), 1f);
+                msgView.setPadding(UiKit.dp(this, 20), 0, UiKit.dp(this, 20), UiKit.dp(this, 18));
+                msgScroll.addView(msgView);
+                mCard.addView(msgScroll, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                mCard.addView(fullDivider());
+                TextView okBtn = makeModalAction("确定", ThemeManager.accent(mLight), true);
+                okBtn.setOnClickListener(v -> finishWithAnimation(0));
+                mCard.addView(okBtn);
+            }
         }
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardLp.gravity = Gravity.CENTER;
-        cardLp.setMargins(UiKit.dp(this, 32), UiKit.dp(this, 28), UiKit.dp(this, 32), UiKit.dp(this, 28));
+        cardLp.setMargins(UiKit.dp(this, 30), UiKit.dp(this, 28), UiKit.dp(this, 30), UiKit.dp(this, 28));
         mRoot.addView(mCard, cardLp);
 
         setContentView(mRoot);
         playEnterAnimation();
     }
+
+    // =========================================================================
+    // 3-Level Hierarchical Tree Menu
+    // =========================================================================
+
+    private void buildTreeMenuContent(String rootTitle) {
+        PendingResult pr = peekPending(mReqId);
+        List<MenuNode> roots = (pr != null && pr.menuRoots != null) ? pr.menuRoots : new ArrayList<>();
+        mTreeStack.clear();
+        mTreeStack.add(new LevelFrame(rootTitle, roots));
+
+        // Header bar with left back button + centered title/breadcrumb + balanced right spacer
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10));
+
+        int btnSz = UiKit.dp(this, 36);
+        mTreeBackWrap = new FrameLayout(this);
+        mTreeBackWrap.setLayoutParams(new LinearLayout.LayoutParams(btnSz, btnSz));
+        UiKit.applyPressEffect(mTreeBackWrap, null, mLight, 999);
+        NavIconView backIcon = new NavIconView(this, NavIconView.ICON_BACK);
+        backIcon.setIconStyle(ThemeManager.textPrimary(mLight), false);
+        int iconSz = UiKit.dp(this, 20);
+        mTreeBackWrap.addView(backIcon, new FrameLayout.LayoutParams(iconSz, iconSz, Gravity.CENTER));
+        mTreeBackWrap.setOnClickListener(v -> popTreeLevel());
+        header.addView(mTreeBackWrap);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setGravity(Gravity.CENTER);
+
+        mTreeTitleView = new TextView(this);
+        mTreeTitleView.setTextColor(ThemeManager.textPrimary(mLight));
+        mTreeTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        mTreeTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        mTreeTitleView.setGravity(Gravity.CENTER);
+        mTreeTitleView.setMaxLines(1);
+        mTreeTitleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(mTreeTitleView);
+
+        mTreeCrumbView = new TextView(this);
+        mTreeCrumbView.setTextColor(ThemeManager.textMuted(mLight));
+        mTreeCrumbView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        mTreeCrumbView.setGravity(Gravity.CENTER);
+        mTreeCrumbView.setMaxLines(1);
+        mTreeCrumbView.setEllipsize(TextUtils.TruncateAt.START);
+        mTreeCrumbView.setVisibility(View.GONE);
+        titleCol.addView(mTreeCrumbView);
+
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View rightSpacer = new View(this);
+        header.addView(rightSpacer, new LinearLayout.LayoutParams(btnSz, btnSz));
+
+        mCard.addView(header);
+        mCard.addView(fullDivider());
+
+        mTreeScroll = new ScrollView(this);
+        mTreeScroll.setVerticalScrollBarEnabled(false);
+        mTreeListContainer = new LinearLayout(this);
+        mTreeListContainer.setOrientation(LinearLayout.VERTICAL);
+        mTreeScroll.addView(mTreeListContainer);
+        mCard.addView(mTreeScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mCard.addView(fullDivider());
+        TextView cancelBtn = makeModalAction("取消", ThemeManager.textSecondary(mLight), false);
+        cancelBtn.setOnClickListener(v -> finishWithAnimation(-1, null));
+        mCard.addView(cancelBtn);
+
+        renderTreeLevel(0);
+    }
+
+    private void renderTreeLevel(int animDir) {
+        if (mTreeStack.isEmpty()) return;
+        int depth = mTreeStack.size(); // 1..MAX_MENU_DEPTH
+        LevelFrame frame = mTreeStack.get(depth - 1);
+
+        mTreeBackWrap.setVisibility(depth > 1 ? View.VISIBLE : View.INVISIBLE);
+        mTreeTitleView.setText(frame.title);
+
+        if (depth > 1) {
+            StringBuilder crumb = new StringBuilder();
+            for (int i = 0; i < depth - 1; i++) {
+                if (i > 0) crumb.append(" / ");
+                crumb.append(mTreeStack.get(i).title);
+            }
+            mTreeCrumbView.setText(crumb.toString());
+            mTreeCrumbView.setVisibility(View.VISIBLE);
+        } else {
+            mTreeCrumbView.setVisibility(View.GONE);
+        }
+
+        mTreeListContainer.removeAllViews();
+        List<MenuNode> items = frame.items;
+        if (items == null || items.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("暂无选项");
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            empty.setTextColor(ThemeManager.textMuted(mLight));
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 24), UiKit.dp(this, 16), UiKit.dp(this, 24));
+            mTreeListContainer.addView(empty);
+        } else {
+            for (int i = 0; i < items.size(); i++) {
+                if (i > 0) mTreeListContainer.addView(UiKit.makeInsetDivider(this, mLight));
+                final MenuNode node = items.get(i);
+                final boolean hasSub = depth < MAX_MENU_DEPTH
+                        && node.children != null && !node.children.isEmpty();
+
+                LinearLayout row = UiKit.makeListRow(
+                        this, mLight,
+                        node.title == null ? "" : node.title,
+                        node.subtitle,
+                        node.rightText,
+                        ThemeManager.textMuted(mLight),
+                        hasSub
+                );
+                row.setOnClickListener(v -> {
+                    if (hasSub) {
+                        mTreeStack.add(new LevelFrame(node.title, node.children));
+                        renderTreeLevel(1);
+                    } else {
+                        finishWithTreePick(node);
+                    }
+                });
+                mTreeListContainer.addView(row);
+            }
+        }
+
+        // Cap ScrollView height cleanly when a level has many items
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
+        ViewGroup.LayoutParams slp = mTreeScroll.getLayoutParams();
+        slp.height = (items != null && items.size() > 7) ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT;
+        mTreeScroll.setLayoutParams(slp);
+        mTreeScroll.scrollTo(0, 0);
+
+        if (animDir != 0) {
+            float startX = animDir > 0 ? UiKit.dp(this, 22) : -UiKit.dp(this, 22);
+            mTreeListContainer.setAlpha(0f);
+            mTreeListContainer.setTranslationX(startX);
+            mTreeListContainer.animate()
+                    .alpha(1f).translationX(0f)
+                    .setDuration(150)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
+    }
+
+    private void popTreeLevel() {
+        if (mTreeStack.size() > 1) {
+            mTreeStack.remove(mTreeStack.size() - 1);
+            renderTreeLevel(-1);
+        } else {
+            finishWithAnimation(-1, null);
+        }
+    }
+
+    private void finishWithTreePick(MenuNode node) {
+        String title = node.title == null ? "" : node.title;
+        String value = (node.value == null || node.value.isEmpty()) ? title : node.value;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("value", value);
+            obj.put("title", title);
+            JSONArray path = new JSONArray();
+            for (int i = 1; i < mTreeStack.size(); i++) {
+                path.put(mTreeStack.get(i).title);
+            }
+            path.put(title);
+            obj.put("path", path);
+            finishWithAnimation(1, obj.toString());
+        } catch (Throwable t) {
+            finishWithAnimation(1, value);
+        }
+    }
+
+    // =========================================================================
+    // Shared modal chrome & animations
+    // =========================================================================
 
     private View fullDivider() {
         View v = new View(this);
@@ -321,6 +555,10 @@ public class OverlayDialogActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (mTreeStack.size() > 1) {
+            popTreeLevel();
+            return;
+        }
         finishWithAnimation(-1);
     }
 

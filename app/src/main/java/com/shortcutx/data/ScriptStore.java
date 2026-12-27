@@ -114,6 +114,48 @@ public final class ScriptStore {
         List<ScriptItem> templates = new ArrayList<>();
         templates.add(new ScriptItem(
                 "",
+                "多级自定义菜单（最多3级）",
+                "弹出支持三级列表跳转的自定义玻璃弹窗菜单",
+                "// @name 多级自定义菜单\n"
+                + "// @description 使用 api.menu 展示最多三级的列表项目跳转\n"
+                + "\n"
+                + "function main(ctx) {\n"
+                + "    var picked = api.menu(\"快捷中心\", [\n"
+                + "        {\n"
+                + "            title: \"日常工具\",\n"
+                + "            subtitle: \"记账与扫码\",\n"
+                + "            children: [\n"
+                + "                { title: \"截图发到钱迹 AI\", value: \"qianji\" },\n"
+                + "                {\n"
+                + "                    title: \"快捷扫码\",\n"
+                + "                    children: [\n"
+                + "                        { title: \"支付宝扫一扫\", value: \"alipay_scan\" },\n"
+                + "                        { title: \"微信扫一扫\", value: \"wx_scan\" }\n"
+                + "                    ]\n"
+                + "                }\n"
+                + "            ]\n"
+                + "        },\n"
+                + "        { title: \"切换手电筒\", right: \"开关\", value: \"torch\" },\n"
+                + "        { title: \"媒体播放/暂停\", value: \"media\" }\n"
+                + "    ]);\n"
+                + "    if (!picked) return;\n"
+                + "    if (picked === \"qianji\") {\n"
+                + "        var p = api.screenshot();\n"
+                + "        if (p) api.shareImage(\"com.mutangtech.qianji\", \"com.mutangtech.qianji.auto.ocr.OcrShareActivity\", p);\n"
+                + "    } else if (picked === \"alipay_scan\") {\n"
+                + "        api.openUrl(\"alipays://platformapi/startapp?saId=10000007\");\n"
+                + "    } else if (picked === \"wx_scan\") {\n"
+                + "        api.startApp(\"com.tencent.mm\");\n"
+                + "    } else if (picked === \"torch\") {\n"
+                + "        api.toggleTorch();\n"
+                + "    } else if (picked === \"media\") {\n"
+                + "        api.mediaPlayPause();\n"
+                + "    }\n"
+                + "}\n",
+                false
+        ));
+        templates.add(new ScriptItem(
+                "",
                 "多合一快捷菜单",
                 "弹出毛玻璃菜单，一键选择钱迹记账/手电筒/扫一扫/截图",
                 "// @name 多合一快捷菜单\n"
