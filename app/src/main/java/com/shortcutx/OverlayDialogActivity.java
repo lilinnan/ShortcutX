@@ -1274,8 +1274,13 @@ public class OverlayDialogActivity extends Activity {
         } else {
             renderTreeFooter(false, frame.meta, null);
         }
+        final int prevScrollY = mTreeScroll.getScrollY();
         capScrollHeight(items != null && items.size() > 7);
-        mTreeScroll.scrollTo(0, 0);
+        if (animDir == 0) {
+            mTreeScroll.post(() -> mTreeScroll.scrollTo(0, prevScrollY));
+        } else {
+            mTreeScroll.scrollTo(0, 0);
+        }
         animateTreeContainer(animDir);
     }
 
@@ -2065,15 +2070,19 @@ public class OverlayDialogActivity extends Activity {
     }
 
     private void animateTreeContainer(int animDir) {
+        mTreeListContainer.animate().cancel();
         if (animDir != 0) {
-            float startX = animDir > 0 ? UiKit.dp(this, 22) : -UiKit.dp(this, 22);
-            mTreeListContainer.setAlpha(0f);
+            float startX = animDir > 0 ? UiKit.dp(this, 18) : -UiKit.dp(this, 18);
+            mTreeListContainer.setAlpha(0.88f);
             mTreeListContainer.setTranslationX(startX);
             mTreeListContainer.animate()
                     .alpha(1f).translationX(0f)
-                    .setDuration(150)
+                    .setDuration(140)
                     .setInterpolator(new DecelerateInterpolator())
                     .start();
+        } else {
+            mTreeListContainer.setAlpha(1f);
+            mTreeListContainer.setTranslationX(0f);
         }
     }
 
