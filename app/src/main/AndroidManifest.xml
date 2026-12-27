@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <queries>
+        <package android:name="com.mutangtech.qianji" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <!-- Xposed / LSPosed module metadata -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="@string/xposed_description" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ScriptEditorActivity"
+            android:exported="false"
+            android:label="脚本编辑器"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".OverlayDialogActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name=".AppPickerActivity"
+            android:exported="false"
+            android:label="选择应用"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Share-sheet target: share text/images/files into a selected ShortcutX script -->
+        <activity
+            android:name=".ShareTargetActivity"
+            android:exported="true"
+            android:label="用 ShortcutX 脚本处理"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".AiGenerateActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:windowSoftInputMode="adjustResize" />
+
+        <service
+            android:name=".ActivityCaptureService"
+            android:exported="false" />
+
+        <service
+            android:name=".ScriptRunnerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse" />
+
+        <service
+            android:name=".ApiServerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse" />
+
+        <!-- Receives script dispatch calls from system_server (MainHook) -->
+        <provider
+            android:name=".ScriptDispatchProvider"
+            android:authorities="com.shortcutx.provider"
+            android:exported="true" />
+
+        <!-- Hands the configured Frida handler script to target Apps (injected via LSPosed) -->
+        <receiver
+            android:name=".FridaScriptReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.shortcutx.action.FRIDA_NEED_SCRIPT" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Shares screenshot files safely via content:// URIs -->
+        <provider
+            android:name=".ScreenshotFileProvider"
+            android:authorities="com.shortcutx.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+
+</manifest>

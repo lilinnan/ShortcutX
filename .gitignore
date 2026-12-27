@@ -1,0 +1,24 @@
+# Gradle / build outputs
+.gradle/
+build/
+app/build/
+*.iml
+*.apk
+*.aab
+*.ap_
+captures/
+
+# Local SDK path (machine specific)
+local.properties
+
+# Native build intermediates
+.cxx/
+.externalNativeBuild/
+
+# IDE / OS / editor
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local-only tool settings
+.claude/settings.local.json

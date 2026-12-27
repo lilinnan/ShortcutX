@@ -1,0 +1,236 @@
+package com.shortcutx;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Short-lived Foreground Service with a PARTIAL_WAKE_LOCK that executes shortcut scripts
+ * without being frozen by HyperOS SmartPower / GreezeManager or Doze while waiting for
+ * network responses (e.g. DeepSeek/OpenAI) or speaking TTS audio.
+ *
+ * Automatically stops itself as soon as all running scripts finish.
+ */
+public class ScriptRunnerService extends Service {
+
+    public static final String EXTRA_TRIGGER_ACTION = "trigger_action";
+    public static final String EXTRA_REQUESTED_ID = "requested_id";
+    public static final String EXTRA_SCREEN_LOCKED = "is_screen_locked";
+    public static final String EXTRA_FG_APP = "foreground_app";
+    public static final String EXTRA_SHARED_TEXT = "shared_text";
+    public static final String EXTRA_SHARED_MIME = "shared_mime";
+    public static final String EXTRA_SHARED_FILES = "shared_files";
+
+    private static final String CHANNEL_ID = "shortcutx_runner";
+    private static final int NOTIF_ID = 9001;
+
+    private final ExecutorService mExecutor = Executors.newCachedThreadPool();
+    private final AtomicInteger mActiveTasks = new AtomicInteger(0);
+    private PowerManager.WakeLock mWakeLock;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        promoteToForeground("正在执行快捷键脚本...");
+        acquireWakeLock();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        promoteToForeground("正在执行快捷键脚本...");
+        acquireWakeLock();
+
+        if (intent == null) {
+            maybeStop();
+            return START_NOT_STICKY;
+        }
+
+        final String triggerAction = intent.getStringExtra(EXTRA_TRIGGER_ACTION);
+        final String requestedId = intent.getStringExtra(EXTRA_REQUESTED_ID);
+        final boolean isScreenLocked = intent.getBooleanExtra(EXTRA_SCREEN_LOCKED, false);
+        final String passedFg = intent.getStringExtra(EXTRA_FG_APP);
+        final String sharedText = intent.getStringExtra(EXTRA_SHARED_TEXT);
+        final String sharedMime = intent.getStringExtra(EXTRA_SHARED_MIME);
+        final ArrayList<String> sharedFilesList = intent.getStringArrayListExtra(EXTRA_SHARED_FILES);
+        final String[] sharedFiles = sharedFilesList == null ? null
+                : sharedFilesList.toArray(new String[0]);
+
+        mActiveTasks.incrementAndGet();
+        mExecutor.execute(() -> {
+            try {
+                runDispatchTask(
+                        triggerAction == null ? "" : triggerAction,
+                        requestedId == null ? "" : requestedId,
+                        isScreenLocked,
+                        passedFg == null ? "" : passedFg,
+                        sharedText,
+                        sharedMime,
+                        sharedFiles
+                );
+            } finally {
+                if (mActiveTasks.decrementAndGet() <= 0) {
+                    maybeStop();
+                }
+            }
+        });
+
+        return START_NOT_STICKY;
+    }
+
+    private void runDispatchTask(String triggerAction, String requestedId, boolean isScreenLocked, String passedFg,
+                                 String sharedText, String sharedMime, String[] sharedFiles) {
+        TriggerRuleStore.Rule rule = TriggerRuleStore.get(this, triggerAction);
+
+        if (isScreenLocked && !rule.allowOnLockscreen) {
+            ScriptStore.appendLog(this, "已阻止锁屏触发: " + triggerAction);
+            return;
+        }
+
+        ScriptApi api = new ScriptApi(this);
+        boolean needFg = !rule.appOverrides.isEmpty() || (rule.blacklist != null && !rule.blacklist.isEmpty());
+        String fgApp = passedFg.isEmpty() && needFg ? api.getForegroundApp() : passedFg;
+
+        if (rule.blacklist != null && !rule.blacklist.isEmpty() && !fgApp.isEmpty()) {
+            for (String blKey : rule.blacklist) {
+                if (blKey != null && !blKey.trim().isEmpty() && ScriptDispatchProvider.matchesForeground(fgApp, blKey.trim())) {
+                    ScriptStore.appendLog(this, "快捷键黑名单跳过 [" + triggerAction + "] (命中: " + blKey + ")");
+                    return;
+                }
+            }
+        }
+
+        String targetId = requestedId;
+        if (!fgApp.isEmpty() && !rule.appOverrides.isEmpty()) {
+            String matchedKey = null;
+            for (Map.Entry<String, String> e : rule.appOverrides.entrySet()) {
+                String key = e.getKey().trim();
+                if (key.contains("/") && ScriptDispatchProvider.matchesForeground(fgApp, key)) {
+                    targetId = e.getValue();
+                    matchedKey = key;
+                    break;
+                }
+            }
+            if (matchedKey == null) {
+                for (Map.Entry<String, String> e : rule.appOverrides.entrySet()) {
+                    String key = e.getKey().trim();
+                    if (!key.isEmpty() && !key.contains("/") && fgApp.contains(key)) {
+                        targetId = e.getValue();
+                        matchedKey = key;
+                        break;
+                    }
+                }
+            }
+            if (matchedKey != null) {
+                ScriptStore.appendLog(this, "前台命中规则 [" + matchedKey + "] -> " + targetId);
+            }
+        }
+
+        if (TriggerRuleStore.SPECIAL_MULTI_MENU.equals(targetId)) {
+            List<String> ids = new ArrayList<>();
+            List<String> names = new ArrayList<>();
+            for (String id : rule.menuScriptIds) {
+                ScriptItem item = ScriptStore.findById(this, id);
+                if (item != null) {
+                    ids.add(item.id);
+                    names.add(item.name);
+                }
+            }
+            if (ids.isEmpty()) {
+                api.toast("快捷菜单未配置任何脚本");
+                return;
+            }
+            int idx = api.choose(ShortcutTriggers.getDisplayName(triggerAction), names.toArray(new String[0]));
+            if (idx >= 0 && idx < ids.size()) {
+                ScriptEngine.executeSync(this, triggerAction, ids.get(idx), isScreenLocked, fgApp,
+                        sharedText, sharedFiles, sharedMime);
+            }
+            return;
+        }
+
+        ScriptEngine.executeSync(this, triggerAction, targetId, isScreenLocked, fgApp,
+                sharedText, sharedFiles, sharedMime);
+    }
+
+    private void promoteToForeground(String text) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        CHANNEL_ID, "ShortcutX 后台运行", NotificationManager.IMPORTANCE_MIN);
+                ch.setShowBadge(false);
+                ch.enableVibration(false);
+                ch.setSound(null, null);
+                nm.createNotificationChannel(ch);
+            }
+            Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(this, CHANNEL_ID)
+                    : new Notification.Builder(this);
+            b.setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle("ShortcutX")
+                    .setContentText(text)
+                    .setOngoing(true);
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_ID, b.build());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (mWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    mWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ShortcutX::ScriptRunner");
+                    mWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (mWakeLock != null && !mWakeLock.isHeld()) {
+                mWakeLock.acquire(120_000L);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void maybeStop() {
+        releaseWakeLock();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (mWakeLock != null && mWakeLock.isHeld()) {
+                mWakeLock.release();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        releaseWakeLock();
+        mExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}

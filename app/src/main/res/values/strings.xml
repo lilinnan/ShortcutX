@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ShortcutX</string>
+    <string name="xposed_description">拦截 MIUI/HyperOS ShortCutActionsUtils.triggerFunction，支持通过 UI 与 JavaScript 脚本自定义快捷键功能</string>
+</resources>

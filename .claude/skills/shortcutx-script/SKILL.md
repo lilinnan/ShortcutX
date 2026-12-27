@@ -1,0 +1,154 @@
+---
+name: shortcutx-script
+description: 在电脑端为 ShortcutX（Android / HyperOS 的 Xposed 快捷键自动化模块）生成、部署、调试 Rhino JavaScript 脚本。当用户要求编写 ShortcutX 脚本、给物理按键/手势绑定自定义功能、用脚本控制手机（截屏、通知、剪贴板、发钱迹、HTTP、系统设置、打开 App 等），或需要通过 ShortcutX 本机 HTTP API 创建/运行/调试脚本时使用。
+---
+
+# ShortcutX 脚本生成（PC 端）
+
+ShortcutX 的脚本是运行在 **Mozilla Rhino 1.7.15（VERSION_ES6 解释模式）** 里的 JavaScript，
+通过全局对象 `api` 调用 130+ 个宿主能力。手机端的 ShortcutX 暴露了本机 HTTP JSON API
+（`127.0.0.1:18765`），可以用 `adb forward` 映射到电脑上直接创建、运行、调试脚本。
+
+## 第 1 步：连通手机上的 ShortcutX API
+
+```bash
+adb forward tcp:18765 tcp:18765
+curl -s http://127.0.0.1:18765/api/ping
+```
+
+期望返回 `{"ok":true,"app":"ShortcutX","version":"...","port":18765,...}`。
+
+如果连不上，按顺序尝试：
+1. `adb devices` 确认设备在线且已授权 USB 调试。
+2. 拉起 App（会自动启动 API 服务）：`adb shell am start -n com.shortcutx/.MainActivity`，等 2 秒重试。
+3. 仍失败：请用户在手机 ShortcutX 的「设置 → 开放 API」确认状态为「运行中」、令牌为空或告诉令牌。
+   - 调试包可直接读取令牌：`adb shell run-as com.shortcutx cat shared_prefs/shortcutx_api.xml`
+4. 设置了令牌时，所有请求加 `-H "X-ShortcutX-Token: <token>"`（或 URL 加 `?token=<token>`）。
+
+> adb 不在 PATH 时，可让用户提供 adb.exe 的完整路径（常见于 Android SDK 的 `platform-tools/adb.exe`）。
+> 在 Windows Git Bash 下，中文/引号较多的 JSON 请先写入临时文件再 `curl --data-binary @file.json`。
+
+## 第 2 步：拉取权威 API 文档
+
+```bash
+curl -s http://127.0.0.1:18765/api/docs > docs.json
+python -c "import json;print(json.load(open('docs.json',encoding='utf-8'))['docs'])"
+```
+
+- **只能使用 `/api/docs` 里列出的 `api.*` 方法**，签名、参数顺序、返回值以文档为准
+  （返回 JSON 字符串的方法用 `JSON.parse` 解析）。
+- 默认 `/api/docs` 是给 AI 的精简文档（**不包含 Frida 注入** `api.frida*` / `sxExport` 等，
+  App 内无法获取其他 App 的源码，不要生成 Frida 注入脚本）。只有用户明确要求且手动编写时才考虑 `?full=1`。
+- 需要示例可看模板：`curl -s http://127.0.0.1:18765/api/templates`
+
+## 第 3 步：按规范编写脚本
+
+```javascript
+// @name 截图发钱迹 AI
+// @description 截取当前屏幕并发送到钱迹 OCR 分享页
+
+function main(ctx) {
+    api.log("trigger=" + ctx.triggerAction + " locked=" + ctx.isScreenLocked);
+    var path = api.screenshot();
+    if (!path) {
+        api.toast("截图失败，请确认 Root 已授权");
+        return;
+    }
+    api.shareImage("com.mutangtech.qianji", "com.mutangtech.qianji.auto.ocr.OcrShareActivity", path);
+}
+```
+
+硬性规则：
+- 顶部注释 `// @name 简短中文名` 和 `// @description 一句话说明`（App 列表和备份会用到）。
+- 必须定义入口函数 `function main(ctx) { ... }`；没有 `main` 会报错。
+- `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
+- **Rhino ES6 限制**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
+  **禁止** `async/await`、可选链 `?.`、空值合并 `??`、`console.log`、`setTimeout`、`Promise`、ES2020+ 新语法。
+  等待用 `api.sleep(毫秒)`；写日志用 `api.log()`。
+- 脚本是同步顺序执行的；网络请求用 `api.httpGet/httpPost`（同步阻塞）。
+- `api.*` 返回值已是原生 JS 类型（字符串就是 `string`，可直接 `trim/replace/JSON.parse`）；**不要把字符串再 `JSON.stringify`**（会变成外层带引号、内部 `\"` 转义的字符串字面量）；解析大模型/接口返回的 JSON 文本前先 `String(x).trim()` 并去掉 ``` 代码块标记；`typeof x === "object"` 兜底只应用于真正的 JS 对象，不要对字符串返回值做 `JSON.stringify`。
+- 不要凭空编造 `api.*` 方法——拿不准就重新查 `/api/docs`。
+- 涉及 `api.reboot` / `api.softReboot` / `api.deleteFile` / `api.forceStopApp` / `api.killBackgroundApps`
+  / `api.setAirplaneMode` 等破坏性或影响系统状态的调用，先向用户确认再生成/运行。
+
+## 第 4 步：部署与调试（HTTP API）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/ping` | 健康检查 |
+| GET | `/api/docs`（`?full=1` 含 Frida） | API 文档 |
+| GET | `/api/templates` | 内置模板 |
+| GET | `/api/scripts` | 列出全部脚本 |
+| POST | `/api/scripts` | 新建：`{name?, description?, code, id?, overwrite?}`，返回 `id` |
+| GET | `/api/scripts/{id}` | 读取单个脚本 |
+| PUT | `/api/scripts/{id}` | 更新：`{name?, description?, code?}` |
+| DELETE | `/api/scripts/{id}` | 删除脚本 |
+| POST | `/api/scripts/{id}/run` | 运行已保存脚本：`{triggerAction?, foregroundApp?, isScreenLocked?}` |
+| POST | `/api/run` | 试运行临时脚本（不保存）：`{code, triggerAction?, foregroundApp?, isScreenLocked?}` |
+| GET | `/api/logs?limit=50` | 最近运行日志（最新在前） |
+| DELETE | `/api/logs` | 清空日志 |
+
+`/run` 返回结构：
+
+```json
+{"ok":true,"result":{"ok":true,"elapsedMs":123,"output":"api.log 的输出...","error":"","errorLine":-1}}
+```
+
+当 `result.ok` 为 `false` 时，`error` 形如 `"第 5 行: ReferenceError: ..."`，按 `errorLine` 修正代码后重试。
+
+推荐流程（先临时试跑，再保存）：
+
+```bash
+# 1) 写 payload（python 生成可避免引号转义问题）
+python - <<'PY'
+import json
+code = '''// @name 测试
+// @description 试运行
+function main(ctx) {
+    api.toast("ShortcutX API 测试 " + ctx.triggerAction);
+}
+'''
+json.dump({"code": code}, open("run.json", "w", encoding="utf-8"), ensure_ascii=False)
+PY
+
+# 2) 临时运行验证
+curl -s -H "Content-Type: application/json" --data-binary @run.json http://127.0.0.1:18765/api/run
+
+# 3) 保存脚本
+python - <<'PY'
+import json
+code = open("run.json", encoding="utf-8").read()
+code = json.loads(code)["code"]
+json.dump({"name": "测试", "description": "试运行", "code": code},
+          open("create.json", "w", encoding="utf-8"), ensure_ascii=False)
+PY
+curl -s -H "Content-Type: application/json" --data-binary @create.json http://127.0.0.1:18765/api/scripts
+
+# 4) 运行已保存脚本并查看日志
+curl -s -X POST http://127.0.0.1:18765/api/scripts/<id>/run
+curl -s "http://127.0.0.1:18765/api/logs?limit=20"
+```
+
+注意：
+- 试运行会**真实执行**脚本（弹 Toast、截图、发请求等都会发生）；有副作用的脚本先和用户确认再 run。
+- 保存脚本后，绑定到具体快捷键需要用户在 ShortcutX App 界面（「快捷键」页）里选择该脚本，或由用户自行配置；不要声称已经绑定。
+- 用户可能使用中文，脚本内的 Toast/日志文案默认用中文。
+
+## 常见写法速查
+
+```javascript
+// 读取触发上下文
+api.log("action=" + ctx.triggerAction + " fg=" + ctx.foregroundApp);
+
+// 弹出选择菜单（返回索引，取消返回 -1）
+var idx = api.choose("快捷操作", ["选项A", "选项B"]);
+if (idx === 0) { /* ... */ }
+
+// 解析 HTTP JSON
+var resp = api.httpGet("https://example.com/api");
+try { var data = JSON.parse(resp); api.log(data); } catch (e) { api.log("解析失败: " + e); }
+
+// 持久化变量（跨触发）
+var count = parseInt(api.storeGet("count", "0"), 10) + 1;
+api.storeSet("count", String(count));
+```
