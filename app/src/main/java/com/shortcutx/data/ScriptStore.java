@@ -382,19 +382,25 @@ public final class ScriptStore {
             Set<String> cat = Collections.singleton("com.shortcutx.category.SHARE_TARGET");
             List<ShortcutInfo> infos = new ArrayList<>();
             int max = Math.max(1, sm.getMaxShortcutCountPerActivity());
+            int rank = 0;
             for (ScriptItem item : getAll(context)) {
                 if (!enabled.contains(item.id)) continue;
                 if (infos.size() >= max) break;
+                String label = (item.name == null || item.name.isEmpty()) ? item.id : item.name;
                 Intent launch = new Intent(context, ShareTargetActivity.class);
                 launch.setAction(Intent.ACTION_SEND);
                 launch.setType("*/*");
                 launch.putExtra(ShareTargetActivity.EXTRA_DIRECT_SCRIPT_ID, item.id);
                 ShortcutInfo.Builder b = new ShortcutInfo.Builder(context, "share_" + item.id)
-                        .setShortLabel(item.name == null || item.name.isEmpty() ? item.id : item.name)
-                        .setLongLabel(item.name == null || item.name.isEmpty() ? item.id : item.name)
+                        .setShortLabel(label)
+                        .setLongLabel(label)
                         .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
                         .setCategories(cat)
+                        .setRank(rank++)
                         .setIntent(launch);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    b.setPerson(new android.app.Person.Builder().setName(label).build());
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     b.setLongLived(true);
                 }

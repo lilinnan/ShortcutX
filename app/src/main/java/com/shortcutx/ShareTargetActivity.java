@@ -149,7 +149,21 @@ public class ShareTargetActivity extends Activity {
     }
 
     private void showScriptChooser(final String sharedText, final ArrayList<String> files, final String mime) {
-        final List<ScriptItem> scripts = ScriptStore.getAll(this);
+        final List<ScriptItem> all = ScriptStore.getAll(this);
+        final java.util.Set<String> enabledIds = ScriptStore.getShareEnabledIds(this);
+        final List<ScriptItem> scripts = new ArrayList<>();
+        if (!enabledIds.isEmpty()) {
+            for (ScriptItem s : all) {
+                if (enabledIds.contains(s.id)) scripts.add(s);
+            }
+        }
+        if (scripts.isEmpty()) {
+            scripts.addAll(all);
+        }
+        if (scripts.size() == 1) {
+            launchScript(scripts.get(0), sharedText, files, mime);
+            return;
+        }
         if (scripts.isEmpty()) {
             GlassDialog.showConfirm(this, "暂无可用脚本", "请先在 ShortcutX 中创建脚本。", "去创建", false,
                     () -> {
