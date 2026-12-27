@@ -383,7 +383,6 @@ public class TriggerConfigActivity extends Activity {
                         rule.lockscreenScriptId = TriggerRuleStore.SPECIAL_SYSTEM_DEFAULT;
                         TriggerRuleStore.save(this, mAction, rule);
                         syncLockscreenSystemDefault(rule);
-                        Toast.makeText(this, "已设为系统默认", Toast.LENGTH_SHORT).show();
                     } else if (!lockIsScript && !scripts.isEmpty()) {
                         rule.lockscreenScriptId = scripts.get(0).id;
                         TriggerRuleStore.save(this, mAction, rule);
@@ -412,7 +411,6 @@ public class TriggerConfigActivity extends Activity {
                         rule.lockscreenScriptId = s.id;
                         TriggerRuleStore.save(this, mAction, rule);
                         syncLockscreenSystemDefault(rule);
-                        Toast.makeText(this, "锁屏已绑定 " + s.name, Toast.LENGTH_SHORT).show();
                         renderAll();
                     });
                     lsScriptGroup.addView(row);
