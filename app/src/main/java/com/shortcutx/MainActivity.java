@@ -643,6 +643,7 @@ public class MainActivity extends Activity {
         GlassDialog.showMenu(this, title, labels.toArray(new String[0]), which -> {
             if (which == pkgs.size()) {
                 Intent picker = new Intent(this, AppPickerActivity.class);
+                picker.putExtra(AppPickerActivity.EXTRA_APP_ONLY, true);
                 startActivityForResult(picker, REQ_PICK_FRIDA_APP);
             } else {
                 editFridaExtensionScript(pkgs.get(which));
@@ -652,42 +653,9 @@ public class MainActivity extends Activity {
 
     public void editFridaExtensionScript(final String pkg) {
         if (pkg == null || pkg.trim().isEmpty()) return;
-        final String existing = com.shortcutx.frida.FridaStore.getScript(this, pkg);
-        String appName = pkg;
-        try {
-            appName = String.valueOf(getPackageManager().getApplicationLabel(
-                    getPackageManager().getApplicationInfo(pkg, 0)));
-        } catch (Throwable ignored) {
-        }
-        final String defaultCode =
-                "// 运行在目标 App 进程内: " + pkg + "\n"
-                + "// 使用 sxExport(name, fn) 暴露给 ShortcutX 脚本的 api.fridaCall 调用\n"
-                + "sxExport(\"ping\", function () {\n"
-                + "    return \"pong\";\n"
-                + "});\n";
-        Runnable onDelete = existing == null ? null : () -> {
-            GlassDialog.showConfirm(this, "移除扩展脚本", "确定移除 " + pkg + " 的 Frida 扩展脚本？", "移除", true, () -> {
-                com.shortcutx.frida.FridaStore.removeScript(this, pkg);
-                Toast.makeText(this, "已移除", Toast.LENGTH_SHORT).show();
-                refreshCurrentTab();
-            });
-        };
-        GlassDialog.showCodeEditor(
-                this,
-                "Frida · " + appName,
-                "输入目标 App 内运行的 Frida JS 脚本",
-                existing != null ? existing : defaultCode,
-                code -> {
-                    try {
-                        com.shortcutx.frida.FridaStore.setScript(this, pkg, code);
-                        Toast.makeText(this, "已保存 " + pkg + " 扩展脚本（重启目标 App 生效）", Toast.LENGTH_SHORT).show();
-                        refreshCurrentTab();
-                    } catch (Throwable t) {
-                        Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
-                    }
-                },
-                onDelete
-        );
+        Intent intent = new Intent(this, ScriptEditorActivity.class);
+        intent.putExtra(ScriptEditorActivity.EXTRA_FRIDA_PKG, pkg.trim());
+        startActivity(intent);
     }
 
     @Override

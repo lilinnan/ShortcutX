@@ -45,11 +45,13 @@ public class ScriptEditorActivity extends Activity {
 
     public static final String EXTRA_SCRIPT_ID = "script_id";
     public static final String EXTRA_ERROR_LINE = "error_line";
+    public static final String EXTRA_FRIDA_PKG = "frida_pkg";
     private static final int REQ_EXPORT_JS = 2001;
     private static final int REQ_AI_EDIT = 2002;
 
     private boolean mLight;
     private String mScriptId;
+    private String mFridaPkg;
     private String mSourceUrl = "";
     private boolean mIsBuiltIn;
     private boolean mIsNew;
@@ -65,10 +67,19 @@ public class ScriptEditorActivity extends Activity {
         mLight = ThemeManager.isLight(this);
         UiKit.configureEdgeToEdge(this, mLight);
 
+        String fridaPkg = getIntent().getStringExtra(EXTRA_FRIDA_PKG);
+        if (fridaPkg != null && !fridaPkg.trim().isEmpty()) {
+            mFridaPkg = fridaPkg.trim();
+        }
         String incomingId = getIntent().getStringExtra(EXTRA_SCRIPT_ID);
         int jumpLine = getIntent().getIntExtra(EXTRA_ERROR_LINE, -1);
-        ScriptItem existing = incomingId != null ? ScriptStore.findById(this, incomingId) : null;
-        if (existing != null) {
+        ScriptItem existing = (mFridaPkg == null && incomingId != null)
+                ? ScriptStore.findById(this, incomingId) : null;
+        if (mFridaPkg != null) {
+            mScriptId = "frida_" + mFridaPkg;
+            mIsBuiltIn = false;
+            mIsNew = com.shortcutx.frida.FridaStore.getScript(this, mFridaPkg) == null;
+        } else if (existing != null) {
             mScriptId = existing.id;
             mIsBuiltIn = existing.builtIn;
             mSourceUrl = existing.sourceUrl == null ? "" : existing.sourceUrl;
@@ -99,7 +110,19 @@ public class ScriptEditorActivity extends Activity {
         mEditor.setColorScheme(buildEditorScheme(mLight));
 
         String initialCode;
-        if (existing != null) {
+        if (mFridaPkg != null) {
+            String fridaCode = com.shortcutx.frida.FridaStore.getScript(this, mFridaPkg);
+            if (fridaCode != null) {
+                initialCode = fridaCode;
+            } else {
+                initialCode = "// Frida 扩展脚本 · 目标应用: " + mFridaPkg + "\n"
+                        + "// 使用 sxExport(name, fn) 暴露给 ShortcutX 脚本的 api.fridaCall 调用\n"
+                        + "\n"
+                        + "sxExport(\"ping\", function () {\n"
+                        + "    return \"pong\";\n"
+                        + "});\n";
+            }
+        } else if (existing != null) {
             initialCode = existing.code;
             if (!initialCode.contains("@name")) {
                 initialCode = "// @name " + existing.name + "\n"
@@ -228,7 +251,17 @@ public class ScriptEditorActivity extends Activity {
         topBar.addView(backWrap);
 
         TextView titleView = new TextView(this);
-        titleView.setText(mIsNew ? "新建脚本" : "编辑");
+        if (mFridaPkg != null) {
+            String appLabel = mFridaPkg;
+            try {
+                appLabel = String.valueOf(getPackageManager().getApplicationLabel(
+                        getPackageManager().getApplicationInfo(mFridaPkg, 0)));
+            } catch (Throwable ignored) {
+            }
+            titleView.setText("Frida · " + appLabel);
+        } else {
+            titleView.setText(mIsNew ? "新建脚本" : "编辑");
+        }
         titleView.setTextColor(ThemeManager.textPrimary(mLight));
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -247,24 +280,44 @@ public class ScriptEditorActivity extends Activity {
         });
         topBar.addView(aiBtn);
 
-        TextView runBtn = makeHeaderAction("运行", ThemeManager.accent(mLight));
-        runBtn.setOnClickListener(v -> runWithConsole());
+        TextView runBtn = makeHeaderAction(mFridaPkg != null ? "状态" : "运行", ThemeManager.accent(mLight));
+        runBtn.setOnClickListener(v -> {
+            if (mFridaPkg != null) {
+                mConsolePanel.setVisibility(View.VISIBLE);
+                mConsoleHeader.setText("Frida 状态 · " + mFridaPkg);
+                mConsoleHeader.setTextColor(ThemeManager.accent(mLight));
+                mConsoleBody.setText(new ScriptApi(this).fridaStatus(mFridaPkg));
+                mConsoleBody.setTextColor(ThemeManager.textPrimary(mLight));
+            } else {
+                runWithConsole();
+            }
+        });
         topBar.addView(runBtn);
 
         TextView moreBtn = makeHeaderAction("···", ThemeManager.textSecondary(mLight));
         moreBtn.setOnClickListener(v -> {
             String curCode = mEditor.getText().toString();
             java.util.List<String> opts = new java.util.ArrayList<>();
-            if (ScriptStore.hasSettingsFunction(curCode)) opts.add("脚本设置");
-            boolean shareOn = ScriptStore.isShareEnabled(this, mScriptId);
-            opts.add(shareOn ? "移除分享入口" : "设为分享入口");
+            final boolean shareOn = mFridaPkg == null && ScriptStore.isShareEnabled(this, mScriptId);
+            if (mFridaPkg != null) {
+                opts.add("移除扩展脚本");
+            } else {
+                if (ScriptStore.hasSettingsFunction(curCode)) opts.add("脚本设置");
+                opts.add(shareOn ? "移除分享入口" : "设为分享入口");
+            }
             opts.add("导出 .js 文件");
             opts.add("撤销");
             opts.add("重做");
             final String[] items = opts.toArray(new String[0]);
             GlassDialog.showMenu(this, null, items, which -> {
                 String choice = items[which];
-                if ("脚本设置".equals(choice)) {
+                if ("移除扩展脚本".equals(choice)) {
+                    GlassDialog.showConfirm(this, "移除扩展脚本", "确定移除 " + mFridaPkg + " 的 Frida 扩展脚本？", "移除", true, () -> {
+                        com.shortcutx.frida.FridaStore.removeScript(this, mFridaPkg);
+                        Toast.makeText(this, "已移除", Toast.LENGTH_SHORT).show();
+                        finish();
+                    });
+                } else if ("脚本设置".equals(choice)) {
                     saveCurrent(false);
                     ScriptEngine.runSettingsAsync(this, mScriptId, res -> runOnUiThread(() -> {
                         if (!res.ok && res.error != null) {
@@ -478,6 +531,17 @@ public class ScriptEditorActivity extends Activity {
 
     private void saveCurrent(boolean showToast) {
         String code = mEditor.getText().toString();
+        if (mFridaPkg != null) {
+            try {
+                com.shortcutx.frida.FridaStore.setScript(this, mFridaPkg, code);
+                if (showToast) {
+                    Toast.makeText(this, "已保存（重启目标 App 生效）", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Throwable t) {
+                Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         String[] meta = ScriptStore.parseHeaderMeta(code, "未命名脚本");
         ScriptStore.upsert(this, new ScriptItem(mScriptId, meta[0], meta[1], code, mIsBuiltIn, mSourceUrl));
         if (showToast) {

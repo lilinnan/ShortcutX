@@ -51,6 +51,7 @@ import eightbitlab.com.blurview.BlurView;
 public class AppPickerActivity extends Activity {
 
     public static final String EXTRA_RESULT_KEY = "result_key";
+    public static final String EXTRA_APP_ONLY = "app_only";
 
     private static final class AppItem {
         String label;
@@ -60,6 +61,7 @@ public class AppPickerActivity extends Activity {
     }
 
     private boolean mLight;
+    private boolean mAppOnly = false;
     private boolean mShowAllApps = false;
     private boolean mInActivityMode = false;
     private String mSelectedPkg = "";
@@ -82,6 +84,7 @@ public class AppPickerActivity extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         mLight = ThemeManager.isLight(this);
+        mAppOnly = getIntent().getBooleanExtra(EXTRA_APP_ONLY, false);
         UiKit.configureEdgeToEdge(this, mLight);
 
         FrameLayout root = new FrameLayout(this);
@@ -210,11 +213,13 @@ public class AppPickerActivity extends Activity {
 
                     row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                    TextView arrow = new TextView(AppPickerActivity.this);
-                    arrow.setText("›");
-                    arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-                    arrow.setTextColor(ThemeManager.textMuted(mLight));
-                    row.addView(arrow);
+                    if (!mAppOnly) {
+                        TextView arrow = new TextView(AppPickerActivity.this);
+                        arrow.setText("›");
+                        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                        arrow.setTextColor(ThemeManager.textMuted(mLight));
+                        row.addView(arrow);
+                    }
                 }
                 return row;
             }
@@ -229,7 +234,14 @@ public class AppPickerActivity extends Activity {
                 finish();
             } else {
                 AppItem app = mFilteredApps.get(position);
-                enterActivityMode(app);
+                if (mAppOnly) {
+                    Intent data = new Intent();
+                    data.putExtra(EXTRA_RESULT_KEY, app.pkg);
+                    setResult(RESULT_OK, data);
+                    finish();
+                } else {
+                    enterActivityMode(app);
+                }
             }
         });
         listCard.addView(mListView, new FrameLayout.LayoutParams(
