@@ -389,7 +389,8 @@ public class ScriptApi {
                 if (o.has("min")) { n.min = o.optDouble("min", 0); n.hasMin = !Double.isNaN(n.min); }
                 if (o.has("max")) { n.max = o.optDouble("max", 100); n.hasMax = !Double.isNaN(n.max); }
                 if (o.has("step")) { double st = o.optDouble("step", 1); if (!Double.isNaN(st) && st > 0) n.step = st; }
-                if (OverlayDialogActivity.TYPE_MULTI.equals(n.type)) {
+                if (OverlayDialogActivity.TYPE_MULTI.equals(n.type)
+                        || OverlayDialogActivity.TYPE_SELECT.equals(n.type)) {
                     Object opts = o.opt("options");
                     if (opts == null) opts = o.opt("items");
                     if (opts == null) opts = o.opt("children");
@@ -438,7 +439,8 @@ public class ScriptApi {
                 if (mx != null) { n.max = mx; n.hasMax = true; }
                 Double st = jsPropDouble(s, "step");
                 if (st != null && st > 0) n.step = st;
-                if (OverlayDialogActivity.TYPE_MULTI.equals(n.type)) {
+                if (OverlayDialogActivity.TYPE_MULTI.equals(n.type)
+                        || OverlayDialogActivity.TYPE_SELECT.equals(n.type)) {
                     Object opts = s.get("options", s);
                     if (opts == null || opts == org.mozilla.javascript.Scriptable.NOT_FOUND) opts = s.get("items", s);
                     if (opts == null || opts == org.mozilla.javascript.Scriptable.NOT_FOUND) opts = s.get("children", s);
@@ -499,6 +501,12 @@ public class ScriptApi {
             case "checkbox":
             case "checks":
                 return OverlayDialogActivity.TYPE_MULTI;
+            case "select":
+            case "radio":
+            case "single":
+            case "choice":
+            case "list":
+                return OverlayDialogActivity.TYPE_SELECT;
             case "color":
             case "colour":
                 return OverlayDialogActivity.TYPE_COLOR;

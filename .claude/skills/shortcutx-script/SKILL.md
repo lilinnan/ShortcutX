@@ -72,7 +72,8 @@ function main(ctx) {
   - `time`：24 小时时间滚轮选择器（`defaultValue` 如 `"14:30"`，可选 `format`，默认 `HH:mm`）
   - `datetime`：日期+时间组合滚轮选择器（`defaultValue` 如 `"2026-12-27 14:30"`，可选 `format`，默认 `yyyy-MM-dd HH:mm`）
   - `slider` / `range`：滑块（`min`, `max`, `step`, `unit`, `defaultValue`）
-  - `switch` / `toggle` / `bool`：开关项（`defaultValue: "true"/"false"`，点击翻转并返回新值）
+  - `switch` / `toggle` / `bool`：开关项（`defaultValue: "true"/"false"`，点击翻转并返回新值；设 `onConfirm: "stay"` 可原地切换不关闭）
+  - `select` / `radio` / `single`：单选子页面（`options: [...]`, `defaultValue`），点击进入当前弹窗内的单选列表页，选中后配合 `onConfirm: "back"` 自动更新上级预览并返回上一级，无需关闭重开！
   - `multi` / `checkbox`：多选列表（`options: [...]`, `defaultValue` 为逗号分隔或数组；`menuEx` 额外返回 `selected` 数组）
   - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）

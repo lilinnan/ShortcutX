@@ -158,6 +158,7 @@ public class OverlayDialogActivity extends Activity {
     public static final String TYPE_SLIDER = "slider";
     public static final String TYPE_SWITCH = "switch";
     public static final String TYPE_MULTI = "multi";
+    public static final String TYPE_SELECT = "select";
     public static final String TYPE_COLOR = "color";
     public static final String TYPE_RATING = "rating";
 
@@ -1168,6 +1169,9 @@ public class OverlayDialogActivity extends Activity {
             case TYPE_MULTI:
                 renderMultiStep(node);
                 break;
+            case TYPE_SELECT:
+                renderSelectStep(node);
+                break;
             case TYPE_COLOR:
                 renderColorStep(node);
                 break;
@@ -1487,6 +1491,37 @@ public class OverlayDialogActivity extends Activity {
         });
     }
 
+    private void renderSelectStep(final MenuNode node) {
+        final List<String> opts = node.options != null ? node.options : new ArrayList<>();
+        final String current = node.defaultValue == null ? "" : node.defaultValue;
+
+        if (opts.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("暂无可选项");
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            empty.setTextColor(ThemeManager.textMuted(mLight));
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 24), UiKit.dp(this, 16), UiKit.dp(this, 24));
+            mTreeListContainer.addView(empty);
+        } else {
+            for (int i = 0; i < opts.size(); i++) {
+                if (i > 0) mTreeListContainer.addView(UiKit.makeInsetDivider(this, mLight));
+                final String label = opts.get(i);
+                boolean chosen = label.equals(current);
+                LinearLayout row = UiKit.makeListRow(
+                        this, mLight, label, null,
+                        chosen ? "✓" : "",
+                        ThemeManager.accent(mLight), false
+                );
+                row.setOnClickListener(v -> finishWithTreePick(node, label, null));
+                mTreeListContainer.addView(row);
+            }
+        }
+
+        capScrollHeight(opts.size() > 7);
+        renderTreeFooter(false, node, null);
+    }
+
     private void renderColorStep(final MenuNode node) {
         LinearLayout wrap = makeStepPadding();
         addSubtitleIfPresent(wrap, node);
@@ -1773,6 +1808,14 @@ public class OverlayDialogActivity extends Activity {
             node.defaultValue = safeVal;
             if (!TextUtils.isEmpty(node.key)) {
                 mCollectedValues.put(node.key, safeVal);
+            }
+        } else if (!mTreeStack.isEmpty()) {
+            // If a leaf item inside a submenu has onConfirm:'back', propagate to parent submenu's key/preview
+            LevelFrame current = mTreeStack.get(mTreeStack.size() - 1);
+            if (current.meta != null && !TextUtils.isEmpty(current.meta.key)
+                    && "back".equals(node.onConfirm == null ? "" : node.onConfirm.trim().toLowerCase(Locale.ROOT))) {
+                current.meta.defaultValue = title;
+                mCollectedValues.put(current.meta.key, safeVal);
             }
         }
 
