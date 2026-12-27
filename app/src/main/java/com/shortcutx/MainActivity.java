@@ -632,8 +632,7 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {
                 }
                 boolean alive = isFridaAlive(pkg);
-                int len = o.optInt("scriptLength", 0);
-                labels.add(appName + " · " + (alive ? "运行中" : "未运行") + " (" + len + " 字)");
+                labels.add(appName + " · " + (alive ? "运行中" : "未运行"));
                 pkgs.add(pkg);
             } catch (Throwable ignored) {
             }

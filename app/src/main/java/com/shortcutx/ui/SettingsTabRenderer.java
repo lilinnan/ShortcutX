@@ -22,13 +22,7 @@ import com.shortcutx.MainActivity;
 import com.shortcutx.ScriptApi;
 import com.shortcutx.data.AiConfigStore;
 import com.shortcutx.data.ScriptStore;
-import com.shortcutx.frida.FridaStore;
 
-import org.json.JSONArray;
-
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
 import java.util.concurrent.Executors;
 
 /**
@@ -40,7 +34,6 @@ public final class SettingsTabRenderer {
     private boolean mExpandAi = false;
     private boolean mExpandApi = false;
     private boolean mExpandEnv = false;
-    private boolean mExpandExt = false;
 
     public void render(MainActivity activity, LinearLayout container, boolean light) {
         // Group 1: Appearance & AI
@@ -144,26 +137,6 @@ public final class SettingsTabRenderer {
         if (mExpandEnv) {
             g3.addView(UiKit.makeInsetDivider(activity, light));
             g3.addView(buildEnvInlineList(activity, light, rootOk, bgOk, notifOk));
-        }
-
-        g3.addView(UiKit.makeInsetDivider(activity, light));
-
-        JSONArray extApps = FridaStore.listPackages(activity);
-        LinearLayout extRow = UiKit.makeListRow(
-                activity, light,
-                "扩展状态", null,
-                extApps.length() == 0 ? "无" : extApps.length() + " 项",
-                ThemeManager.textMuted(light),
-                true
-        );
-        extRow.setOnClickListener(v -> {
-            mExpandExt = !mExpandExt;
-            activity.refreshCurrentTab();
-        });
-        g3.addView(extRow);
-        if (mExpandExt) {
-            g3.addView(UiKit.makeInsetDivider(activity, light));
-            g3.addView(buildExtInlineList(activity, light, extApps));
         }
 
         g3.addView(UiKit.makeInsetDivider(activity, light));
@@ -401,57 +374,6 @@ public final class SettingsTabRenderer {
                 false
         );
         box.addView(r4);
-        return box;
-    }
-
-    private View buildExtInlineList(MainActivity activity, boolean light, JSONArray apps) {
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-
-        if (apps.length() == 0) {
-            TextView empty = new TextView(activity);
-            empty.setText("暂无已配置扩展");
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            empty.setTextColor(ThemeManager.textMuted(light));
-            empty.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 12), UiKit.dp(activity, 16), UiKit.dp(activity, 12));
-            box.addView(empty);
-            return box;
-        }
-
-        for (int i = 0; i < apps.length(); i++) {
-            try {
-                if (i > 0) box.addView(UiKit.makeInsetDivider(activity, light));
-                final String pkg = apps.getJSONObject(i).getString("pkg");
-                long updatedAt = apps.getJSONObject(i).optLong("updatedAt", 0);
-                boolean alive = activity.isFridaAlive(pkg);
-                String appName = pkg;
-                try {
-                    appName = String.valueOf(activity.getPackageManager().getApplicationLabel(
-                            activity.getPackageManager().getApplicationInfo(pkg, 0)));
-                } catch (Throwable ignored) {
-                }
-                String timeStr = updatedAt > 0
-                        ? new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(new Date(updatedAt))
-                        : "";
-                LinearLayout row = UiKit.makeListRow(
-                        activity, light,
-                        appName, pkg + (timeStr.isEmpty() ? "" : " · " + timeStr),
-                        alive ? "运行中" : "未运行",
-                        alive ? ThemeManager.accent(light) : ThemeManager.textMuted(light),
-                        true
-                );
-                row.setOnClickListener(v -> activity.editFridaExtensionScript(pkg));
-                row.setOnLongClickListener(v -> {
-                    GlassDialog.showConfirm(activity, "移除配置", "确定移除 " + pkg + " ？", "移除", true, () -> {
-                        FridaStore.removeScript(activity, pkg);
-                        activity.refreshCurrentTab();
-                    });
-                    return true;
-                });
-                box.addView(row);
-            } catch (Throwable ignored) {
-            }
-        }
         return box;
     }
 
