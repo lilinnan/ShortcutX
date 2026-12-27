@@ -106,13 +106,16 @@ public class OverlayDialogActivity extends Activity {
         MAIN_HANDLER.post(() -> {
             OverlayDialogActivity act = sActiveMenu.get();
             if (act == null || act.isFinishing() || act.isDestroyed() || act.mTreeStack.isEmpty()) return;
+            int oldDepth = act.mTreeStack.size();
             LevelFrame oldRoot = act.mTreeStack.get(0);
             String newTitle = (title != null && !title.isEmpty()) ? title : oldRoot.title;
             List<MenuNode> newItems = items != null ? items : oldRoot.items;
             MenuNode newMeta = rootOptions != null ? rootOptions : oldRoot.meta;
             act.mTreeStack.set(0, new LevelFrame(newTitle, newItems, newMeta));
             if (act.mTreeStack.size() == 1 && act.mEditingNode == null) {
-                act.renderTreeLevel(0);
+                int newDepth = act.mTreeStack.size();
+            int animDir = newDepth < oldDepth ? -1 : (newDepth > oldDepth ? 1 : 0);
+            act.renderTreeLevel(animDir);
             }
         });
     }
@@ -135,6 +138,7 @@ public class OverlayDialogActivity extends Activity {
             }
             if (act.mTreeStack.isEmpty()) return;
 
+            int oldDepth = act.mTreeStack.size();
             LevelFrame oldRoot = act.mTreeStack.get(0);
             String newTitle = (title != null && !title.isEmpty()) ? title : oldRoot.title;
             List<MenuNode> newItems = items != null ? items : oldRoot.items;
@@ -175,7 +179,9 @@ public class OverlayDialogActivity extends Activity {
                 cursor = matched.children;
             }
 
-            act.renderTreeLevel(0);
+            int newDepth = act.mTreeStack.size();
+            int animDir = newDepth < oldDepth ? -1 : (newDepth > oldDepth ? 1 : 0);
+            act.renderTreeLevel(animDir);
         });
         return true;
     }
