@@ -40,11 +40,9 @@ import java.util.regex.Pattern;
 public final class ScriptStore {
 
     private static final String PREF_SCRIPTS = "shortcutx_scripts";
-    private static final String KEY_SCRIPTS_JSON = "scripts_json";
-    private static final String KEY_SEEDED = "seeded_v2";
-    private static final String KEY_MIGRATED_FILES = "migrated_files_v1";
+    private static final String KEY_SEEDED = "seeded_v1";
+    private static final String ASSETS_SCRIPTS_DIR = "scripts";
     private static final String KEY_LAST_HOOK_TS = "last_hook_ts";
-    private static final String KEY_INIT_HASH_PREFIX = "init_hash_";
     private static final String KEY_SHARE_ENABLED_IDS = "share_enabled_ids";
     public static final String SCRIPT_FILE_NAME = "script.js";
     public static final String META_FILE_NAME = "meta.json";
@@ -53,54 +51,6 @@ public final class ScriptStore {
     private static final String PREF_LOGS = "shortcutx_logs";
     private static final String KEY_LOGS_JSON = "logs_json";
     private static final int MAX_LOGS = 120;
-
-    public static final String BUILTIN_TOAST_ID = "shortcutx_toast";
-    public static final String BUILTIN_QIANJI_AI_ID = "shortcutx_qianji_ai";
-
-    private static final String DEFAULT_TOAST_CODE =
-            "// @name 弹出提示 Toast\n"
-            + "// @description 拦截快捷键后弹出 Toast，显示触发方式和功能 ID\n"
-            + "\n"
-            + "function main(ctx) {\n"
-            + "    var msg = formatMessage(ctx.triggerAction, ctx.functionId);\n"
-            + "    api.log(msg);\n"
-            + "    api.toast(\"ShortcutX 拦截成功\\n\" + msg);\n"
-            + "}\n"
-            + "\n"
-            + "function formatMessage(action, id) {\n"
-            + "    return \"触发: \" + action + \"\\n功能: \" + id;\n"
-            + "}\n";
-
-    private static final String DEFAULT_QIANJI_AI_CODE =
-            "// @name 截图发到钱迹 AI\n"
-            + "// @description 截取当前屏幕并通过分享发送到钱迹 OcrShareActivity\n"
-            + "\n"
-            + "function main(ctx) {\n"
-            + "    api.log(\"开始执行钱迹 AI 截图识别 (trigger=\" + ctx.triggerAction + \")\");\n"
-            + "    var path = captureScreen();\n"
-            + "    if (!path) {\n"
-            + "        api.toast(\"截图失败，请确认已授予 Root 权限\");\n"
-            + "        return;\n"
-            + "    }\n"
-            + "    var ok = sendToQianji(path);\n"
-            + "    api.toast(ok ? \"已发送截图到钱迹 AI 记账\" : \"发送到钱迹失败\");\n"
-            + "}\n"
-            + "\n"
-            + "function captureScreen() {\n"
-            + "    var path = api.screen.capture();\n"
-            + "    api.log(path ? \"截图成功: \" + path : \"截图失败\");\n"
-            + "    return path;\n"
-            + "}\n"
-            + "\n"
-            + "function sendToQianji(path) {\n"
-            + "    var ok = api.app.shareImage(\n"
-            + "        \"com.mutangtech.qianji\",\n"
-            + "        \"com.mutangtech.qianji.auto.ocr.OcrShareActivity\",\n"
-            + "        path\n"
-            + "    );\n"
-            + "    api.log(\"分享到钱迹结果: \" + ok);\n"
-            + "    return ok;\n"
-            + "}\n";
 
     public static String[] parseHeaderMeta(String code, String fallbackName) {
         String name = fallbackName;
@@ -128,259 +78,44 @@ public final class ScriptStore {
         return new String[]{name, desc};
     }
 
-    public static List<ScriptItem> getTemplates() {
+    private static final String ASSETS_DEMO_DIR = "demo";
+
+    public static List<ScriptItem> getTemplates(Context context) {
         List<ScriptItem> templates = new ArrayList<>();
-        templates.add(new ScriptItem(
-                "",
-                "全能自定义弹窗（api.ui 示例）",
-                "演示声明式组件树、自由混排、原地 patch 校验、多页 push/pop、弹窗叠加与快捷 API",
-                "// @name 全能自定义弹窗\n"
-                + "// @description 演示新一代 api.ui 弹窗引擎：自由混排、实时重算、原地校验与多页跳转\n"
-                + "\n"
-                + "function main(ctx) {\n"
-                + "    var items = [\n"
-                + "        { name: \"午餐\", price: 32.5, on: true },\n"
-                + "        { name: \"咖啡\", price: 18.0, on: true }\n"
-                + "    ];\n"
-                + "\n"
-                + "    function buildHome() {\n"
-                + "        var total = 0;\n"
-                + "        var rows = [];\n"
-                + "        for (var i = 0; i < items.length; i++) {\n"
-                + "            var it = items[i];\n"
-                + "            if (it.on) total += it.price;\n"
-                + "            rows.push({\n"
-                + "                type: \"item\", id: \"item_\" + i,\n"
-                + "                title: it.name,\n"
-                + "                subtitle: it.on ? \"计入合计\" : \"已排除\",\n"
-                + "                right: \"¥\" + it.price.toFixed(2),\n"
-                + "                rightColor: it.on ? \"primary\" : \"muted\",\n"
-                + "                chevron: true\n"
-                + "            });\n"
-                + "        }\n"
-                + "        return {\n"
-                + "            id: \"home\", title: \"账单确认\", subtitle: \"点击条目编辑 · 支持多页与叠加弹窗\",\n"
-                + "            body: [\n"
-                + "                {\n"
-                + "                    type: \"kv\", layout: \"row\",\n"
-                + "                    items: [\n"
-                + "                        { label: \"合计金额\", value: \"¥\" + total.toFixed(2), color: \"primary\" },\n"
-                + "                        { label: \"条目数\", value: items.length + \" 项\" }\n"
-                + "                    ]\n"
-                + "                },\n"
-                + "                { type: \"card\", children: rows },\n"
-                + "                { type: \"button\", id: \"add\", text: \"+ 添加条目\", variant: \"outline\" }\n"
-                + "            ],\n"
-                + "            footer: [\n"
-                + "                { id: \"cancel\", text: \"取消\", variant: \"secondary\", action: \"close\" },\n"
-                + "                { id: \"save\", text: \"保存\", variant: \"primary\", disabled: total <= 0, disabledReason: \"合计需大于 0\" }\n"
-                + "            ]\n"
-                + "        };\n"
-                + "    }\n"
-                + "\n"
-                + "    var dlg = api.ui.open({\n"
-                + "        position: \"center\",\n"
-                + "        cancelOnTouchOutside: false,\n"
-                + "        interceptClose: true,\n"
-                + "        page: buildHome()\n"
-                + "    });\n"
-                + "\n"
-                + "    var editingIdx = -1;\n"
-                + "    while (dlg.isOpen()) {\n"
-                + "        var ev = dlg.waitEvent();\n"
-                + "        if (!ev) break;\n"
-                + "        if (ev.type === \"close_request\") {\n"
-                + "            if (api.ui.confirm(\"放弃修改？\", \"当前数据尚未保存\", { confirmText: \"放弃\", danger: true })) {\n"
-                + "                dlg.close();\n"
-                + "                break;\n"
-                + "            }\n"
-                + "            continue;\n"
-                + "        }\n"
-                + "        if (ev.type === \"back\") {\n"
-                + "            dlg.pop();\n"
-                + "            continue;\n"
-                + "        }\n"
-                + "        if (ev.id === \"add\") {\n"
-                + "            var form = api.ui.form(\"新增条目\", [\n"
-                + "                { type: \"input\", id: \"name\", label: \"名称\", required: true, hint: \"如：交通\" },\n"
-                + "                { type: \"decimal\", id: \"price\", label: \"金额\", required: true, min: 0, value: \"10\" },\n"
-                + "                { type: \"switch\", id: \"on\", title: \"计入合计\", value: true }\n"
-                + "            ]);\n"
-                + "            if (form) {\n"
-                + "                items.push({ name: form.name, price: parseFloat(form.price) || 0, on: !!form.on });\n"
-                + "                dlg.render(buildHome());\n"
-                + "            }\n"
-                + "        } else if (ev.id.indexOf(\"item_\") === 0) {\n"
-                + "            editingIdx = parseInt(ev.id.substring(5), 10);\n"
-                + "            var cur = items[editingIdx];\n"
-                + "            dlg.push({\n"
-                + "                id: \"edit\", title: \"编辑 \" + cur.name,\n"
-                + "                body: [\n"
-                + "                    { type: \"input\", id: \"name\", label: \"名称\", value: cur.name, required: true },\n"
-                + "                    { type: \"decimal\", id: \"price\", label: \"金额\", value: String(cur.price), min: 0 },\n"
-                + "                    { type: \"switch\", id: \"on\", title: \"计入合计\", value: cur.on }\n"
-                + "                ],\n"
-                + "                footer: [\n"
-                + "                    { id: \"del\", text: \"删除\", variant: \"danger\" },\n"
-                + "                    { id: \"ok\", text: \"完成\", variant: \"primary\", action: \"submit\" }\n"
-                + "                ]\n"
-                + "            });\n"
-                + "        } else if (ev.pageId === \"edit\" && ev.id === \"del\") {\n"
-                + "            items.splice(editingIdx, 1);\n"
-                + "            dlg.pop();\n"
-                + "            dlg.render(buildHome());\n"
-                + "        } else if (ev.pageId === \"edit\" && ev.id === \"ok\") {\n"
-                + "            var p = parseFloat(ev.values.price);\n"
-                + "            if (isNaN(p) || p < 0) {\n"
-                + "                dlg.patch(\"price\", { error: \"请输入有效金额\" });\n"
-                + "                continue;\n"
-                + "            }\n"
-                + "            items[editingIdx] = { name: ev.values.name, price: p, on: !!ev.values.on };\n"
-                + "            dlg.pop();\n"
-                + "            dlg.render(buildHome());\n"
-                + "        } else if (ev.id === \"save\") {\n"
-                + "            dlg.close();\n"
-                + "            api.ui.result(\"success\", \"已保存\", \"共保存 \" + items.length + \" 条记录\");\n"
-                + "            break;\n"
-                + "        }\n"
-                + "    }\n"
-                + "}\n",
-                false
-        ));
-        templates.add(new ScriptItem(
-                "",
-                "多合一快捷菜单",
-                "底部弹出毛玻璃菜单，一键选择钱迹记账/手电筒/扫一扫/截图",
-                "// @name 多合一快捷菜单\n"
-                + "// @description 底部弹出快捷菜单执行常用动作\n"
-                + "\n"
-                + "function main(ctx) {\n"
-                + "    var idx = api.ui.sheet(\"快捷操作\", [\n"
-                + "        { title: \"截图发到钱迹 AI\", subtitle: \"自动截屏并分享 OCR 记账\" },\n"
-                + "        { title: \"切换手电筒\" },\n"
-                + "        { title: \"支付宝扫一扫\" },\n"
-                + "        { title: \"媒体播放 / 暂停\" }\n"
-                + "    ]);\n"
-                + "    if (idx === 0) {\n"
-                + "        var p = api.screen.capture();\n"
-                + "        if (p) api.app.shareImage(\"com.mutangtech.qianji\", \"com.mutangtech.qianji.auto.ocr.OcrShareActivity\", p);\n"
-                + "    } else if (idx === 1) {\n"
-                + "        api.device.toggleTorch();\n"
-                + "    } else if (idx === 2) {\n"
-                + "        api.app.openUrl(\"alipays://platformapi/startapp?saId=10000007\");\n"
-                + "    } else if (idx === 3) {\n"
-                + "        api.media.playPause();\n"
-                + "    }\n"
-                + "}\n",
-                false
-        ));
-        templates.add(new ScriptItem(
-                "",
-                "清理剪贴板链接参数",
-                "去掉 URL 的 ? 追踪参数并写回剪贴板",
-                "// @name 清理剪贴板链接参数\n"
-                + "// @description 移除剪贴板链接中的追踪参数\n"
-                + "\n"
-                + "function main(ctx) {\n"
-                + "    var text = api.clipboard.get();\n"
-                + "    if (!text) {\n"
-                + "        api.toast(\"剪贴板为空\");\n"
-                + "    } else {\n"
-                + "        var cleaned = text.replace(/\\?[^\\s#]+/g, \"\");\n"
-                + "        api.clipboard.set(cleaned);\n"
-                + "        api.toast(\"已清理链接参数\");\n"
-                + "        api.log(\"原: \" + text + \" -> 新: \" + cleaned);\n"
-                + "    }\n"
-                + "}\n",
-                false
-        ));
-        templates.add(new ScriptItem(
-                "",
-                "盲操媒体切歌",
-                "锁屏时切下一首，亮屏解锁时播放/暂停",
-                "// @name 盲操媒体切歌\n"
-                + "// @description 锁屏切下一首，解锁播放/暂停\n"
-                + "\n"
-                + "function main(ctx) {\n"
-                + "    api.device.vibrate(30);\n"
-                + "    if (ctx.isScreenLocked) {\n"
-                + "        api.media.next();\n"
-                + "        api.toast(\"下一首\");\n"
-                + "    } else {\n"
-                + "        api.media.playPause();\n"
-                + "        api.toast(\"播放 / 暂停\");\n"
-                + "    }\n"
-                + "}\n",
-                false
-        ));
-        templates.add(new ScriptItem(
-                "",
-                "Webhook / Bark 推送",
-                "发送 HTTP POST 请求到指定接口",
-                "// @name Webhook 推送\n"
-                + "// @description 发送 HTTP POST JSON 到自定义接口\n"
-                + "\n"
-                + "function main(ctx) {\n"
-                + "    var url = \"https://httpbin.org/post\";\n"
-                + "    var body = { trigger: ctx.triggerAction, app: ctx.foregroundApp };\n"
-                + "    var resp = api.net.post(url, body);\n"
-                + "    api.log(\"响应: \" + resp);\n"
-                + "    api.device.notify(\"Webhook 完成\", \"已推送 \" + ctx.triggerAction);\n"
-                + "}\n",
-                false
-        ));
-        templates.add(new ScriptItem(
-                "",
-                "分享内容处理（分享目标）",
-                "在任意 App 点分享 → 用 ShortcutX 脚本处理，可读取分享文本/图片/文件",
-                "// @name 分享内容处理\n"
-                + "// @description 接收系统分享面板分享进来的文本/图片/文件并处理\n"
-                + "\n"
-                + "function main(ctx) {\n"
-                + "    var text = ctx.sharedText || \"\";\n"
-                + "    var files = ctx.sharedFiles || [];\n"
-                + "    api.log(\"分享触发: text=\" + text + \", mime=\" + ctx.sharedMime + \", files=\" + files.length);\n"
-                + "    if (files.length > 0) {\n"
-                + "        api.toast(\"收到文件: \" + files[0]);\n"
-                + "        // 例如：把分享的图片发给钱迹 AI 记账\n"
-                + "        // api.app.shareImage(\"com.mutangtech.qianji\", \"com.mutangtech.qianji.auto.ocr.OcrShareActivity\", files[0]);\n"
-                + "    } else if (text) {\n"
-                + "        api.clipboard.set(text);\n"
-                + "        api.toast(\"已复制分享文本: \" + text.substring(0, Math.min(20, text.length())));\n"
-                + "    } else {\n"
-                + "        api.toast(\"没有收到分享内容\");\n"
-                + "    }\n"
-                + "}\n",
-                false
-        ));
-        templates.add(new ScriptItem(
-                "",
-                "Frida 调用其他 App 功能",
-                "先在脚本菜单「Frida 扩展脚本」为目标 App 指定注入脚本，再在 main 中调用",
-                "// @name Frida 调用其他 App 功能\n"
-                + "// @description 在脚本菜单「Frida 扩展脚本」中为目标 App 配置注入脚本后，即可在此调用\n"
-                + "\n"
-                + "var PKG = \"com.example.app\";\n"
-                + "\n"
-                + "function main(ctx) {\n"
-                + "    // 启动目标 App，等待注入脚本就绪\n"
-                + "    api.app.start(PKG);\n"
-                + "    for (var i = 0; i < 20; i++) {\n"
-                + "        var st = api.frida.status(PKG);\n"
-                + "        if (st && st.alive) break;\n"
-                + "        api.sleep(300);\n"
-                + "    }\n"
-                + "\n"
-                + "    // 调用目标 App 进程内已导出的 sxExport 方法（返回值已是原生 JS 对象）\n"
-                + "    var r = api.frida.call(PKG, \"ping\", [], 5000);\n"
-                + "    api.log(\"调用结果: \" + JSON.stringify(r));\n"
-                + "    api.toast(r && r.ok ? String(r.result) : String(r && r.error));\n"
-                + "}\n",
-                false
-        ));
+        if (context == null) return templates;
+        android.content.res.AssetManager am = context.getAssets();
+        String[] files;
+        try {
+            files = am.list(ASSETS_DEMO_DIR);
+        } catch (Exception e) {
+            return templates;
+        }
+        if (files == null) return templates;
+        java.util.Arrays.sort(files, String::compareToIgnoreCase);
+        for (String name : files) {
+            if (name == null || !name.endsWith(".js")) continue;
+            String code = readAssetUtf8(am, ASSETS_DEMO_DIR + "/" + name);
+            if (code == null || code.trim().isEmpty()) continue;
+            String fallback = name.substring(0, name.length() - 3);
+            String[] meta = parseHeaderMeta(code, fallback);
+            templates.add(new ScriptItem("", meta[0], meta[1], code, false));
+        }
         return templates;
     }
 
+    private static String readAssetUtf8(android.content.res.AssetManager am, String assetPath) {
+        try (java.io.InputStream is = am.open(assetPath);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
     public static boolean hasSettingsFunction(String code) {
         return code != null && SETTINGS_FN_PATTERN.matcher(code).find();
     }
@@ -506,76 +241,60 @@ public final class ScriptStore {
         return ShortcutTriggers.CUSTOM_PREFIX + "fn_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
     }
 
-    /**
-     * One-time automatic migration from legacy {@code shared_prefs/shortcutx_scripts.xml}
-     * ({@code scripts_json} + {@code init_hash_*}) and {@code shared_prefs/shortcutx_kv_<id>.xml}
-     * into {@code files/<scriptId>/{script.js, meta.json, prefs.xml}}.
-     */
-    public static synchronized void ensureMigratedToFiles(Context context) {
-        SharedPreferences prefs = context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE);
-        if (prefs.getBoolean(KEY_MIGRATED_FILES, false)) {
-            return;
-        }
-        SharedPreferences.Editor editor = prefs.edit();
-        String raw = prefs.getString(KEY_SCRIPTS_JSON, null);
-        boolean migratedAny = false;
-        if (raw != null && !raw.trim().isEmpty()) {
-            try {
-                JSONArray arr = new JSONArray(raw);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.getJSONObject(i);
-                    String id = o.optString("id", "").trim();
-                    if (id.isEmpty()) continue;
-                    ScriptItem item = new ScriptItem(
-                            id,
-                            o.optString("name", id),
-                            o.optString("description", ""),
-                            o.optString("code", ""),
-                            o.optBoolean("builtIn", false),
-                            o.optString("sourceUrl", "")
-                    );
-                    String legacyHash = prefs.getString(KEY_INIT_HASH_PREFIX + id, "");
-                    writeScriptToDir(context, item, legacyHash);
-                    ScriptPrefsXml.migrateFromSharedPrefs(context, id);
-                    editor.remove(KEY_INIT_HASH_PREFIX + id);
-                    migratedAny = true;
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        if (migratedAny) {
-            editor.putBoolean(KEY_SEEDED, true);
-        }
-        editor.remove(KEY_SCRIPTS_JSON);
-        editor.putBoolean(KEY_MIGRATED_FILES, true);
-        editor.commit();
-    }
-
     public static synchronized void ensureSeeded(Context context) {
-        ensureMigratedToFiles(context);
         SharedPreferences prefs = context.getSharedPreferences(PREF_SCRIPTS, Context.MODE_PRIVATE);
         if (prefs.getBoolean(KEY_SEEDED, false)) {
             return;
         }
-        List<ScriptItem> list = new ArrayList<>();
-        list.add(new ScriptItem(
-                BUILTIN_TOAST_ID,
-                "弹出提示 Toast",
-                "拦截快捷键后弹出 Toast，显示触发方式和功能 ID",
-                DEFAULT_TOAST_CODE,
-                true
-        ));
-        list.add(new ScriptItem(
-                BUILTIN_QIANJI_AI_ID,
-                "截图发到钱迹 AI",
-                "截取当前屏幕并通过分享发送到钱迹 OcrShareActivity",
-                DEFAULT_QIANJI_AI_CODE,
-                true
-        ));
-        for (ScriptItem item : list) {
-            writeScriptToDir(context, item, null);
+        // Dynamically seed every built-in script directory inside assets/scripts/<scriptId>/
+        seedScriptsFromAssets(context);
+        prefs.edit().putBoolean(KEY_SEEDED, true).commit();
+    }
+
+    private static void seedScriptsFromAssets(Context context) {
+        android.content.res.AssetManager am = context.getAssets();
+        String[] folders;
+        try {
+            folders = am.list(ASSETS_SCRIPTS_DIR);
+        } catch (Exception e) {
+            return;
         }
-        prefs.edit().putBoolean(KEY_SEEDED, true).apply();
+        if (folders == null) return;
+        File filesDir = context.getFilesDir();
+        if (filesDir == null) return;
+        for (String folder : folders) {
+            if (folder == null || folder.trim().isEmpty()) continue;
+            String assetFolderPath = ASSETS_SCRIPTS_DIR + "/" + folder;
+            String[] entries;
+            try {
+                entries = am.list(assetFolderPath);
+            } catch (Exception e) {
+                continue;
+            }
+            if (entries == null || entries.length == 0) continue;
+            File targetDir = new File(filesDir, folder);
+            if (!targetDir.exists() && !targetDir.mkdirs()) continue;
+            for (String fileName : entries) {
+                if (fileName == null || fileName.isEmpty()) continue;
+                File outFile = new File(targetDir, fileName);
+                // Do not overwrite user-modified files if the script folder already existed
+                if (outFile.exists()) continue;
+                copyAssetFile(am, assetFolderPath + "/" + fileName, outFile);
+            }
+        }
+    }
+
+    private static void copyAssetFile(android.content.res.AssetManager am, String assetPath, File outFile) {
+        try (java.io.InputStream is = am.open(assetPath);
+             FileOutputStream fos = new FileOutputStream(outFile)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+        } catch (Exception ignored) {
+        }
     }
 
     public static synchronized List<ScriptItem> getAll(Context context) {
@@ -608,7 +327,6 @@ public final class ScriptStore {
     }
 
     public static synchronized void saveAll(Context context, List<ScriptItem> items) {
-        ensureMigratedToFiles(context);
         Set<String> keepIds = new HashSet<>();
         if (items != null) {
             for (ScriptItem item : items) {

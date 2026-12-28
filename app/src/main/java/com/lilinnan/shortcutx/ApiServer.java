@@ -299,7 +299,7 @@ public final class ApiServer {
 
         if ("GET".equals(method) && "/api/templates".equals(path)) {
             JSONArray arr = new JSONArray();
-            for (ScriptItem t : ScriptStore.getTemplates()) {
+            for (ScriptItem t : ScriptStore.getTemplates(mContext)) {
                 arr.put(scriptJson(t));
             }
             JSONObject o = ok();

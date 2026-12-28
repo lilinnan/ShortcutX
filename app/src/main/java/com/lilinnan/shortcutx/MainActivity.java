@@ -389,7 +389,7 @@ public class MainActivity extends BaseActivity {
     }
 
     public void showTemplatesDialog() {
-        final List<ScriptItem> tpls = ScriptStore.getTemplates();
+        final List<ScriptItem> tpls = ScriptStore.getTemplates(this);
         String[] names = new String[tpls.size()];
         for (int i = 0; i < tpls.size(); i++) {
             names[i] = tpls.get(i).name;

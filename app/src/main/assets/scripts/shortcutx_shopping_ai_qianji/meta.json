@@ -1,0 +1,7 @@
+{
+  "id": "shortcutx_shopping_ai_qianji",
+  "name": "购物 AI 分摊记账",
+  "description": "分享图片或截图触发，统一采用单窗口平滑页面栈 + 分组卡片布局；纯 Frida 读取钱迹分类与账户并附带图片直接保存",
+  "builtIn": true,
+  "sourceUrl": ""
+}

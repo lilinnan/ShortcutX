@@ -421,23 +421,10 @@ public final class FridaStore {
             }
         }
 
-        // 2. Legacy global script fallback (if still present in shortcutx_frida_scripts)
+        if (!hasAny) return null;
         String token;
         synchronized (LOCK) {
-            JSONObject all = readAll(context);
-            JSONObject entry = all.optJSONObject(pkg);
-            String legacyJs = entry == null ? "" : entry.optString("script", "");
-            if (!legacyJs.trim().isEmpty()) {
-                hasAny = true;
-                combined.append("// ==== legacy global ====\n");
-                combined.append(legacyJs).append("\n");
-            }
-            if (!hasAny) return null;
-            token = firstOwnerToken != null
-                    ? firstOwnerToken
-                    : ((entry != null && !entry.optString("token", "").isEmpty())
-                        ? entry.optString("token", "")
-                        : ensureToken(context, pkg));
+            token = firstOwnerToken != null ? firstOwnerToken : ensureToken(context, pkg);
         }
 
         return FridaScriptBuilder.build(pkg, token, loadJavaBridge(context), combined.toString());

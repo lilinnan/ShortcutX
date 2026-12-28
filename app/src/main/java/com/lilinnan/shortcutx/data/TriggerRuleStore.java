@@ -108,7 +108,6 @@ public final class TriggerRuleStore {
     }
 
     public static void save(Context context, String action, Rule rule) {
-        migrateLegacyBlacklist(rule);
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
                 .edit()
                 .putString(action, toJson(rule).toString())
@@ -133,7 +132,6 @@ public final class TriggerRuleStore {
     public static void syncToSystem(Context context, ScriptApi api, String action, Rule rule) {
         if (action == null || action.isEmpty()) return;
         ScriptApi writer = api != null ? api : new ScriptApi(context);
-        migrateLegacyBlacklist(rule);
 
         boolean active = hasAnyActiveRule(rule);
         boolean lockPassThrough = !rule.allowOnLockscreen && SPECIAL_SYSTEM_DEFAULT.equals(rule.lockscreenScriptId);
@@ -195,19 +193,6 @@ public final class TriggerRuleStore {
         } catch (Exception ignored) {
         }
         return o;
-    }
-
-    private static void migrateLegacyBlacklist(Rule r) {
-        if (r == null || r.blacklist == null || r.blacklist.isEmpty()) return;
-        for (String b : r.blacklist) {
-            if (b != null) {
-                String key = b.trim();
-                if (!key.isEmpty() && !r.appOverrides.containsKey(key)) {
-                    r.appOverrides.put(key, SPECIAL_BLOCK);
-                }
-            }
-        }
-        r.blacklist.clear();
     }
 
     private static boolean isEmptyRule(Rule r) {
@@ -362,7 +347,6 @@ public final class TriggerRuleStore {
                 if (!entry.isEmpty()) r.blacklist.add(entry);
             }
         }
-        migrateLegacyBlacklist(r);
         return r;
     }
 }

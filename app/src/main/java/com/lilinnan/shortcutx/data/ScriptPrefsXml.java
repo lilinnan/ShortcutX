@@ -119,45 +119,6 @@ public final class ScriptPrefsXml {
         }
     }
 
-    /**
-     * Migrates legacy {@code shared_prefs/shortcutx_kv_<scriptId>.xml} into
-     * {@code files/<scriptId>/prefs.xml} and removes the legacy SharedPreferences file.
-     */
-    public static void migrateFromSharedPrefs(Context context, String scriptId) {
-        String safe = sanitizeId(scriptId);
-        if (safe.isEmpty()) return;
-        String prefName = ScriptApi.PREF_KV_PREFIX + scriptId;
-        try {
-            File legacyXml = new File(new File(context.getApplicationInfo().dataDir, "shared_prefs"), prefName + ".xml");
-            SharedPreferences sp = context.getSharedPreferences(prefName, Context.MODE_PRIVATE);
-            Map<String, ?> legacyAll = sp.getAll();
-            if (!legacyAll.isEmpty()) {
-                synchronized (LOCK) {
-                    Map<String, String> current = loadLocked(context, safe);
-                    for (Map.Entry<String, ?> entry : legacyAll.entrySet()) {
-                        String k = entry.getKey();
-                        Object v = entry.getValue();
-                        if (k != null && !current.containsKey(k)) {
-                            current.put(k, v == null ? "" : String.valueOf(v));
-                        }
-                    }
-                    saveLocked(context, safe, current);
-                }
-            }
-            if (!legacyAll.isEmpty() || legacyXml.exists()) {
-                sp.edit().clear().commit();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    context.deleteSharedPreferences(prefName);
-                }
-                if (legacyXml.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    legacyXml.delete();
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     private static Map<String, String> loadLocked(Context context, String safeId) {
         Map<String, String> cached = CACHE.get(safeId);
         if (cached != null) {
