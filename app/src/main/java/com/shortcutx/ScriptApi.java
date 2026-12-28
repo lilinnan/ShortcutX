@@ -300,6 +300,9 @@ public class ScriptApi {
                 n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
                 n.keepOpen = o.optBoolean("keepOpen", false);
                 n.interceptBack = o.optBoolean("interceptBack", false);
+                if (o.has("showBreadcrumb")) n.showBreadcrumb = o.optBoolean("showBreadcrumb", true);
+                else if (o.has("showPath")) n.showBreadcrumb = o.optBoolean("showPath", true);
+                if (o.has("showSelectedCount")) n.showSelectedCount = o.optBoolean("showSelectedCount", false);
                 if (o.has("popToDepth")) n.popToDepth = Math.max(1, o.optInt("popToDepth", 1));
                 if (o.has("navPath")) n.navPath = parseStringList(o.opt("navPath"));
                 n.onCancel = o.optString("onCancel", "close");
@@ -316,6 +319,8 @@ public class ScriptApi {
                 n.showCancel = jsPropBool(s, "showCancel", true);
                 n.keepOpen = jsPropBool(s, "keepOpen", false);
                 n.interceptBack = jsPropBool(s, "interceptBack", false);
+                n.showBreadcrumb = jsPropBool(s, "showBreadcrumb", jsPropBool(s, "showPath", true));
+                n.showSelectedCount = jsPropBool(s, "showSelectedCount", false);
                 Double ptd = jsPropDouble(s, "popToDepth");
                 if (ptd != null) n.popToDepth = Math.max(1, (int) Math.round(ptd));
                 Object np = s.get("navPath", s);
@@ -427,6 +432,9 @@ public class ScriptApi {
             n.rightItalic = o.optBoolean("rightItalic", false);
             n.checked = o.optBoolean("checked", false);
             n.type = normalizeNodeType(o.optString("type", ""), o.optBoolean("input", false));
+            if (o.has("showBreadcrumb")) n.showBreadcrumb = o.optBoolean("showBreadcrumb", true);
+            else if (o.has("showPath")) n.showBreadcrumb = o.optBoolean("showPath", true);
+            if (o.has("showSelectedCount")) n.showSelectedCount = o.optBoolean("showSelectedCount", false);
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
                         o.optString("defaultValue", ""),
@@ -492,6 +500,8 @@ public class ScriptApi {
             n.rightBold = jsPropBool(s, "rightBold", false);
             n.rightItalic = jsPropBool(s, "rightItalic", false);
             n.checked = jsPropBool(s, "checked", false);
+            n.showBreadcrumb = jsPropBool(s, "showBreadcrumb", jsPropBool(s, "showPath", true));
+            n.showSelectedCount = jsPropBool(s, "showSelectedCount", false);
             n.type = normalizeNodeType(jsPropString(s, "type"), jsPropBool(s, "input", false));
             if (n.isInteractiveLeaf()) {
                 n.defaultValue = firstNonEmpty(
@@ -681,6 +691,26 @@ public class ScriptApi {
         if (v == null || v == org.mozilla.javascript.Scriptable.NOT_FOUND
                 || v == org.mozilla.javascript.Context.getUndefinedValue()) {
             return "";
+        }
+        if (v instanceof org.mozilla.javascript.NativeArray) {
+            org.mozilla.javascript.NativeArray na = (org.mozilla.javascript.NativeArray) v;
+            org.json.JSONArray arr = new org.json.JSONArray();
+            int len = (int) na.getLength();
+            for (int i = 0; i < len; i++) {
+                Object el = na.get(i, na);
+                if (el != null && el != org.mozilla.javascript.Scriptable.NOT_FOUND
+                        && el != org.mozilla.javascript.Context.getUndefinedValue()) {
+                    arr.put(String.valueOf(el));
+                }
+            }
+            return arr.toString();
+        }
+        if (v instanceof java.util.Collection) {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (Object el : (java.util.Collection<?>) v) {
+                if (el != null) arr.put(String.valueOf(el));
+            }
+            return arr.toString();
         }
         return String.valueOf(v);
     }

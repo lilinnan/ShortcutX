@@ -293,6 +293,8 @@ public class OverlayDialogActivity extends Activity {
         public boolean showCancel = true;
         public boolean keepOpen = false;
         public boolean interceptBack = false;
+        public boolean showBreadcrumb = true;
+        public boolean showSelectedCount = false;
         public int popToDepth = 0; // 1 = root, 2 = first submenu, etc. (0 = default root)
         public List<String> navPath;
         public boolean multiline = true;
@@ -1656,6 +1658,14 @@ public class OverlayDialogActivity extends Activity {
             }
         }
 
+        final String baseTitle = node.title == null ? "" : node.title;
+        final Runnable updateMultiTitle = () -> {
+            if (node.showSelectedCount) {
+                mTreeTitleView.setText(UiKit.parseRichText(baseTitle + "（已选 " + selected.size() + "）"));
+            }
+        };
+        updateMultiTitle.run();
+
         if (opts.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("暂无可选项");
@@ -1684,6 +1694,7 @@ public class OverlayDialogActivity extends Activity {
                     if (selected.contains(label)) selected.remove(label);
                     else selected.add(label);
                     mark.setText(selected.contains(label) ? "✓" : "");
+                    updateMultiTitle.run();
                 });
                 mTreeListContainer.addView(row);
             }
@@ -2131,6 +2142,22 @@ public class OverlayDialogActivity extends Activity {
         if (!show) {
             mTreeCrumbView.setVisibility(View.GONE);
             return;
+        }
+        if (mEditingNode != null && !mEditingNode.showBreadcrumb) {
+            mTreeCrumbView.setVisibility(View.GONE);
+            return;
+        }
+        if (!mTreeStack.isEmpty()) {
+            MenuNode rootMeta = mTreeStack.get(0).meta;
+            if (rootMeta != null && !rootMeta.showBreadcrumb) {
+                mTreeCrumbView.setVisibility(View.GONE);
+                return;
+            }
+            MenuNode topMeta = mTreeStack.get(mTreeStack.size() - 1).meta;
+            if (topMeta != null && !topMeta.showBreadcrumb) {
+                mTreeCrumbView.setVisibility(View.GONE);
+                return;
+            }
         }
         int end = includeTop ? mTreeStack.size() : mTreeStack.size() - 1;
         StringBuilder crumb = new StringBuilder();
