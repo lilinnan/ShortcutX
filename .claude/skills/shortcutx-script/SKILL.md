@@ -86,7 +86,8 @@ function main(ctx) {
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
   - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
   - **根页面与子菜单底部按钮栏（第 3 参数 `options`）**：
-    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, confirmDisabled?, confirmDisabledReason?, showCancel?, cancelOnTouchOutside?, keepOpen?, interceptBack?, popToDepth?, navPath?, onCancel?, showBreadcrumb?, showPath?, showSelectedCount? }`；
+    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, confirmDisabled?, confirmDisabledReason?, showCancel?, swapButtons?, cancelOnTouchOutside?, keepOpen?, interceptBack?, popToDepth?, navPath?, onCancel?, showBreadcrumb?, showPath?, showSelectedCount? }`；
+    - **`swapButtons: true`**：对调底部按钮顺序，变为「左确定、右取消」（默认 `false` 为「左取消、右确定」）。
     - **`cancelOnTouchOutside: false`**（别名 `dismissOnTouchOutside` / `cancelable`）：点击弹窗外部遮罩不关闭弹窗（不影响系统返回键及 `interceptBack`）。
     - **`type: "form"`** 默认不再在右侧自动显示 `N 项` 角标（需要时自行传 `right`）。
     - **`showBreadcrumb: false`**（别名 `showPath: false`）：隐藏子页标题下方自动渲染的上级路径面包屑（可在根 `options`、子页节点或叶子节点上配置）。

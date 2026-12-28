@@ -293,6 +293,7 @@ public class OverlayDialogActivity extends Activity {
         public boolean confirmDisabled = false;
         public String confirmDisabledReason;
         public boolean showCancel = true;
+        public boolean swapButtons = false;
         public boolean cancelOnTouchOutside = true;
         public boolean keepOpen = false;
         public boolean interceptBack = false;
@@ -1129,11 +1130,14 @@ public class OverlayDialogActivity extends Activity {
                 : ("back".equals(cancelAction) ? "返回" : "取消");
 
         final boolean showCancel = node == null || node.showCancel;
+        final boolean swapButtons = (node != null && node.swapButtons)
+                || (!mTreeStack.isEmpty() && mTreeStack.get(0).meta != null && mTreeStack.get(0).meta.swapButtons);
         if (confirmMode) {
             final String okLabel = (node != null && !TextUtils.isEmpty(node.confirmText))
                     ? node.confirmText : "确定";
+            TextView cancelBtn = null;
             if (showCancel) {
-                TextView cancelBtn = makePillAction(cancelLabel, false, false);
+                cancelBtn = makePillAction(cancelLabel, false, false);
                 cancelBtn.setOnClickListener(v -> {
                     hideKeyboard(mActiveTreeInput);
                     if ("back".equals(cancelAction)) {
@@ -1144,9 +1148,6 @@ public class OverlayDialogActivity extends Activity {
                         finishWithAnimation(-1, null);
                     }
                 });
-                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
-                cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
-                mTreeFooter.addView(cancelBtn, cLp);
             }
             final boolean disabled = node != null && node.confirmDisabled;
             final String disabledReason = (node != null && !TextUtils.isEmpty(node.confirmDisabledReason))
@@ -1162,10 +1163,21 @@ public class OverlayDialogActivity extends Activity {
                 hideKeyboard(mActiveTreeInput);
                 if (onConfirm != null) onConfirm.run();
             });
-            mTreeFooter.addView(okBtn, new LinearLayout.LayoutParams(
-                    showCancel ? 0 : ViewGroup.LayoutParams.MATCH_PARENT,
-                    UiKit.dp(this, 44),
-                    showCancel ? 1f : 0f));
+            if (showCancel) {
+                LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+                leftLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+                LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+                if (swapButtons) {
+                    mTreeFooter.addView(okBtn, leftLp);
+                    mTreeFooter.addView(cancelBtn, rightLp);
+                } else {
+                    mTreeFooter.addView(cancelBtn, leftLp);
+                    mTreeFooter.addView(okBtn, rightLp);
+                }
+            } else {
+                mTreeFooter.addView(okBtn, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 44)));
+            }
         } else if (showCancel) {
             TextView cancelBtn = makePillAction(cancelLabel, false, false);
             cancelBtn.setOnClickListener(v -> {

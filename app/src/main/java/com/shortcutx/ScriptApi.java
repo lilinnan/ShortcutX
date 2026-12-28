@@ -298,6 +298,7 @@ public class ScriptApi {
                 n.confirmDisabled = o.optBoolean("confirmDisabled", false);
                 n.confirmDisabledReason = o.optString("confirmDisabledReason", "");
                 n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
+                n.swapButtons = o.optBoolean("swapButtons", false);
                 n.keepOpen = o.optBoolean("keepOpen", false);
                 if (o.has("cancelOnTouchOutside")) n.cancelOnTouchOutside = o.optBoolean("cancelOnTouchOutside", true);
                 else if (o.has("dismissOnTouchOutside")) n.cancelOnTouchOutside = o.optBoolean("dismissOnTouchOutside", true);
@@ -320,6 +321,7 @@ public class ScriptApi {
                 n.confirmDisabled = jsPropBool(s, "confirmDisabled", false);
                 n.confirmDisabledReason = jsPropString(s, "confirmDisabledReason");
                 n.showCancel = jsPropBool(s, "showCancel", true);
+                n.swapButtons = jsPropBool(s, "swapButtons", false);
                 n.keepOpen = jsPropBool(s, "keepOpen", false);
                 n.cancelOnTouchOutside = jsPropBool(s, "cancelOnTouchOutside",
                         jsPropBool(s, "dismissOnTouchOutside", jsPropBool(s, "cancelable", true)));
