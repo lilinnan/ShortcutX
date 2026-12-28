@@ -86,7 +86,9 @@ function main(ctx) {
   - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
   - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
   - **根页面与子菜单底部按钮栏（第 3 参数 `options`）**：
-    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, confirmDisabled?, confirmDisabledReason?, showCancel?, keepOpen?, interceptBack?, popToDepth?, navPath?, onCancel?, showBreadcrumb?, showPath?, showSelectedCount? }`；
+    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, confirmDisabled?, confirmDisabledReason?, showCancel?, cancelOnTouchOutside?, keepOpen?, interceptBack?, popToDepth?, navPath?, onCancel?, showBreadcrumb?, showPath?, showSelectedCount? }`；
+    - **`cancelOnTouchOutside: false`**（别名 `dismissOnTouchOutside` / `cancelable`）：点击弹窗外部遮罩不关闭弹窗（不影响系统返回键及 `interceptBack`）。
+    - **`type: "form"`** 默认不再在右侧自动显示 `N 项` 角标（需要时自行传 `right`）。
     - **`showBreadcrumb: false`**（别名 `showPath: false`）：隐藏子页标题下方自动渲染的上级路径面包屑（可在根 `options`、子页节点或叶子节点上配置）。
     - **`showSelectedCount: true`**：用于 `type: "multi"` 多选页，勾选/取消时顶部标题实时显示 `原标题（已选 N）`；`multi` 的 `defaultValue` 原生支持 JS 数组、JSON 数组字符串及逗号分隔字符串。
     - **`interceptBack: true`**（需配合 `keepOpen: true`）：用户在子级或编辑页点左上角返回、底部「返回」或系统返回键时不再静默退栈，而是向 JS 返回 `{ action: "back", source: "header"|"button"|"system", value: "__back__", type: "back", title, depth, path, key?, values? }`，由 JS 决定退回上一层（`popToDepth: ev.depth - 1`）、留在当前层或关闭。

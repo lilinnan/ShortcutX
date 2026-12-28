@@ -293,6 +293,7 @@ public class OverlayDialogActivity extends Activity {
         public boolean confirmDisabled = false;
         public String confirmDisabledReason;
         public boolean showCancel = true;
+        public boolean cancelOnTouchOutside = true;
         public boolean keepOpen = false;
         public boolean interceptBack = false;
         public boolean showBreadcrumb = true;
@@ -460,7 +461,12 @@ public class OverlayDialogActivity extends Activity {
         mRoot.setBackgroundColor(0x00000000);
         UiKit.attachImePadding(mRoot);
         mRoot.setOnClickListener(v -> {
-            if (mCancelable) finishWithAnimation(-1);
+            if (!mCancelable) return;
+            if (!mTreeStack.isEmpty()) {
+                MenuNode rootMeta = mTreeStack.get(0).meta;
+                if (rootMeta != null && !rootMeta.cancelOnTouchOutside) return;
+            }
+            finishWithAnimation(-1);
         });
 
         mCard = new LinearLayout(this);
@@ -1363,7 +1369,6 @@ public class OverlayDialogActivity extends Activity {
             return "";
         }
         if (TYPE_FORM.equals(node.type)) {
-            if (node.fields != null) return node.fields.size() + " 项";
             return "";
         }
         if (TYPE_IMAGE.equals(node.type)) {

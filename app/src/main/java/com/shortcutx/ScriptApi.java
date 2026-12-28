@@ -299,6 +299,9 @@ public class ScriptApi {
                 n.confirmDisabledReason = o.optString("confirmDisabledReason", "");
                 n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
                 n.keepOpen = o.optBoolean("keepOpen", false);
+                if (o.has("cancelOnTouchOutside")) n.cancelOnTouchOutside = o.optBoolean("cancelOnTouchOutside", true);
+                else if (o.has("dismissOnTouchOutside")) n.cancelOnTouchOutside = o.optBoolean("dismissOnTouchOutside", true);
+                else if (o.has("cancelable")) n.cancelOnTouchOutside = o.optBoolean("cancelable", true);
                 n.interceptBack = o.optBoolean("interceptBack", false);
                 if (o.has("showBreadcrumb")) n.showBreadcrumb = o.optBoolean("showBreadcrumb", true);
                 else if (o.has("showPath")) n.showBreadcrumb = o.optBoolean("showPath", true);
@@ -318,6 +321,8 @@ public class ScriptApi {
                 n.confirmDisabledReason = jsPropString(s, "confirmDisabledReason");
                 n.showCancel = jsPropBool(s, "showCancel", true);
                 n.keepOpen = jsPropBool(s, "keepOpen", false);
+                n.cancelOnTouchOutside = jsPropBool(s, "cancelOnTouchOutside",
+                        jsPropBool(s, "dismissOnTouchOutside", jsPropBool(s, "cancelable", true)));
                 n.interceptBack = jsPropBool(s, "interceptBack", false);
                 n.showBreadcrumb = jsPropBool(s, "showBreadcrumb", jsPropBool(s, "showPath", true));
                 n.showSelectedCount = jsPropBool(s, "showSelectedCount", false);
