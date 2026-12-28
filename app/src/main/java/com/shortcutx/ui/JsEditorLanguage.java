@@ -98,7 +98,7 @@ public class JsEditorLanguage extends EmptyLanguage {
             {"api.writeFile", "api.writeFile(\"/path\", \"text\")", "写入文本文件"},
             {"api.deleteFile", "api.deleteFile(path)", "删除文件"},
             // Advanced Interaction, Device Info, Audio & MIUI Controls
-            {"api.confirm", "api.confirm(\"确认\", \"是否继续？\")", "弹出确认框返回 true/false"},
+            {"api.confirm", "api.confirm(\"确认\", \"是否继续？\", { buttons: [{ text: \"退出\", bg: \"#FA5151\", action: \"confirm\" }, { text: \"继续编辑\", action: \"cancel\" }] })", "弹出确认框，可选第 3 参数 options 支持 buttons/confirmText/cancelText/cancelOnTouchOutside，返回 true/false（可在 keepOpen 的 menuEx 上层叠加弹出）"},
             {"api.prompt", "api.prompt(\"请输入\", \"提示\", \"\")", "弹出输入框返回文本或 null"},
             {"api.setClipboardImage", "api.setClipboardImage(path)", "复制图片到剪贴板"},
             {"api.getBattery", "api.getBattery()", "获取 {level, charging, temperature}"},

@@ -66,6 +66,7 @@ function main(ctx) {
 - **Frida 扩展脚本按脚本隔离**：每个脚本可通过菜单「Frida 扩展脚本」或 HTTP REST API（`GET/PUT/DELETE /api/scripts/{id}/frida/{pkg}`、`POST /api/scripts/{id}/frida/{pkg}/call`）为多个目标 App 分别维护 `frida_<pkg>.js`。目标 App 内通过独立方法表 `__sx_tables[scriptId][method]` 完全隔离，无方法名前缀，同名函数互不覆盖。
 - **分享入口**：用户可在脚本列表或编辑器 `···` 菜单点「设为分享入口」。在系统分享面板点击「用 ShortcutX 脚本处理」时，仅开启 1 个脚本会直接运行，开启多个则弹出只包含已开启脚本的选择列表（支持 Direct Share 的原生面板也会同步显示）。
 - `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
+- **`api.confirm(title, message, options?)`**：支持可选第 3 参数 `{ buttons?, confirmText?, cancelText?, cancelOnTouchOutside? }`（可在 `keepOpen: true` 的 `menuEx` 上层直接叠加弹出，不会关掉底层主弹窗）；`action: "confirm"` 返回 `true`，其余返回 `false`。
 - 无限级弹窗菜单：`api.menu(title, items)` / `api.menuEx(title, items)` 支持**无限层级**列表跳转与多种交互控件（`type`）：
   - `item`（默认）：普通选项或带 `children`/`items` 的子菜单（无限嵌套）
   - `header`（别名 `section`/`group`）：不可点击的小号分组标题，用于同页视觉分块

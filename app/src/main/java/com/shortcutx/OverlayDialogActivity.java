@@ -97,6 +97,17 @@ public class OverlayDialogActivity extends Activity {
     public static final String EXTRA_SECONDS = "seconds";
     public static final String EXTRA_MAX = "max";
 
+    private static final java.util.Map<String, MenuNode> PENDING_CONFIRM_OPTS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void setConfirmOptions(String reqId, MenuNode opts) {
+        if (reqId != null && opts != null) PENDING_CONFIRM_OPTS.put(reqId, opts);
+    }
+
+    public static MenuNode takeConfirmOptions(String reqId) {
+        return reqId == null ? null : PENDING_CONFIRM_OPTS.remove(reqId);
+    }
+
     private static volatile WeakReference<OverlayDialogActivity> sActiveLoader = new WeakReference<>(null);
     private static volatile WeakReference<OverlayDialogActivity> sActiveMenu = new WeakReference<>(null);
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -567,6 +578,10 @@ public class OverlayDialogActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 44)));
             mCard.addView(footer);
         } else if (MODE_CONFIRM.equals(mode)) {
+            MenuNode opts = takeConfirmOptions(mReqId);
+            if (opts != null && !opts.cancelOnTouchOutside) {
+                mCancelable = false;
+            }
             TextView msgView = new TextView(this);
             msgView.setText(message == null ? "" : message);
             msgView.setTextColor(ThemeManager.textSecondary(mLight));
@@ -576,14 +591,61 @@ public class OverlayDialogActivity extends Activity {
             mCard.addView(msgView);
 
             LinearLayout btnRow = makePillFooter();
-            TextView cancelBtn = makePillAction("取消", false, false);
-            cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
-            cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
-            btnRow.addView(cancelBtn, cLp);
-            TextView okBtn = makePillAction("确定", true, false);
-            okBtn.setOnClickListener(v -> finishWithAnimation(1));
-            btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
+            if (opts != null && opts.buttons != null && !opts.buttons.isEmpty()) {
+                int gap = UiKit.dp(this, 8);
+                for (int i = 0; i < opts.buttons.size(); i++) {
+                    final ButtonSpec bs = opts.buttons.get(i);
+                    final String act = bs.action == null ? "event" : bs.action.trim().toLowerCase(Locale.ROOT);
+                    boolean isConfirm = "confirm".equals(act);
+                    int defaultBg = isConfirm ? ThemeManager.WECHAT_GREEN : (mLight ? 0x0F000000 : 0x1AFFFFFF);
+                    int bgColor = parseColorOr(bs.bg, defaultBg);
+                    boolean hasCustomBg = !TextUtils.isEmpty(bs.bg);
+                    int defaultFg = (isConfirm || (hasCustomBg && Color.alpha(bgColor) > 160))
+                            ? 0xFFFFFFFF : ThemeManager.textPrimary(mLight);
+                    int fgColor = parseColorOr(bs.textColor, defaultFg);
+                    boolean isBold = bs.bold != null ? bs.bold : isConfirm;
+
+                    TextView btn = new TextView(this);
+                    btn.setText(bs.text == null ? "" : bs.text);
+                    btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, opts.buttons.size() >= 3 ? 14 : 15);
+                    if (isBold) btn.setTypeface(Typeface.DEFAULT_BOLD);
+                    btn.setTextColor(fgColor);
+                    btn.setGravity(Gravity.CENTER);
+                    btn.setMaxLines(1);
+                    btn.setEllipsize(TextUtils.TruncateAt.END);
+                    android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                    bg.setCornerRadius(UiKit.dp(this, 12));
+                    bg.setColor(bgColor);
+                    UiKit.applyPressEffect(btn, bg, mLight, 12);
+                    btn.setAlpha(bs.disabled ? 0.42f : 1f);
+                    btn.setOnClickListener(v -> {
+                        if (bs.disabled) {
+                            if (!TextUtils.isEmpty(bs.disabledReason)) {
+                                Toast.makeText(this, bs.disabledReason, Toast.LENGTH_SHORT).show();
+                            }
+                            return;
+                        }
+                        finishWithAnimation(isConfirm ? 1 : 0);
+                    });
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            opts.buttons.size() == 1 ? ViewGroup.LayoutParams.MATCH_PARENT : 0,
+                            UiKit.dp(this, 44),
+                            opts.buttons.size() == 1 ? 0f : 1f);
+                    if (i < opts.buttons.size() - 1) lp.setMargins(0, 0, gap, 0);
+                    btnRow.addView(btn, lp);
+                }
+            } else {
+                String cancelLabel = (opts != null && !TextUtils.isEmpty(opts.cancelText)) ? opts.cancelText : "取消";
+                String okLabel = (opts != null && !TextUtils.isEmpty(opts.confirmText)) ? opts.confirmText : "确定";
+                TextView cancelBtn = makePillAction(cancelLabel, false, false);
+                cancelBtn.setOnClickListener(v -> finishWithAnimation(0));
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
+                cLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+                btnRow.addView(cancelBtn, cLp);
+                TextView okBtn = makePillAction(okLabel, true, false);
+                okBtn.setOnClickListener(v -> finishWithAnimation(1));
+                btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
+            }
             mCard.addView(btnRow);
         } else if (MODE_PROMPT.equals(mode)) {
             final EditText input = makeStyledInput(

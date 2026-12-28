@@ -1706,8 +1706,22 @@ public class ScriptApi {
     }
 
     public boolean confirm(String title, String message) {
+        return confirm(title, message, null);
+    }
+
+    /**
+     * 确认弹窗，可选第 3 参数 options: { buttons?, confirmText?/okText?, cancelText?, cancelOnTouchOutside? }。
+     * 点 action:"confirm" 返回 true，其余返回 false。
+     */
+    public boolean confirm(String title, String message, Object rawOptions) {
         String reqId = "cf_" + System.nanoTime();
         OverlayDialogActivity.PendingResult pending = OverlayDialogActivity.register(reqId);
+        if (rawOptions != null) {
+            OverlayDialogActivity.MenuNode opts = parseRootMenuOptions(title, rawOptions);
+            if (opts != null) {
+                OverlayDialogActivity.setConfirmOptions(reqId, opts);
+            }
+        }
         String safeTitle = (title == null ? "确认" : title).replace("'", "'\\''");
         String safeMsg = (message == null ? "" : message).replace("'", "'\\''");
         String out = shell("am start -n com.shortcutx/.OverlayDialogActivity"
@@ -1716,6 +1730,7 @@ public class ScriptApi {
                 + " --es title '" + safeTitle + "'"
                 + " --es message '" + safeMsg + "'");
         if (out.contains("Error")) {
+            OverlayDialogActivity.takeConfirmOptions(reqId);
             OverlayDialogActivity.finishResult(reqId, 0);
             return false;
         }
