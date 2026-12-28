@@ -298,7 +298,6 @@ public class ScriptApi {
                 n.confirmDisabled = o.optBoolean("confirmDisabled", false);
                 n.confirmDisabledReason = o.optString("confirmDisabledReason", "");
                 n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
-                n.swapButtons = o.optBoolean("swapButtons", false);
                 if (o.has("buttons")) n.buttons = parseButtonSpecs(o.opt("buttons"));
                 n.keepOpen = o.optBoolean("keepOpen", false);
                 if (o.has("cancelOnTouchOutside")) n.cancelOnTouchOutside = o.optBoolean("cancelOnTouchOutside", true);
@@ -322,7 +321,6 @@ public class ScriptApi {
                 n.confirmDisabled = jsPropBool(s, "confirmDisabled", false);
                 n.confirmDisabledReason = jsPropString(s, "confirmDisabledReason");
                 n.showCancel = jsPropBool(s, "showCancel", true);
-                n.swapButtons = jsPropBool(s, "swapButtons", false);
                 Object bs = s.get("buttons", s);
                 if (bs != null && bs != org.mozilla.javascript.Scriptable.NOT_FOUND
                         && bs != org.mozilla.javascript.Context.getUndefinedValue()) {
