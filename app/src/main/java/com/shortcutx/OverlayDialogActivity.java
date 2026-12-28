@@ -262,6 +262,8 @@ public class OverlayDialogActivity extends Activity {
     public static final String TYPE_COLOR = "color";
     public static final String TYPE_IMAGE = "image";
     public static final String TYPE_RATING = "rating";
+    public static final String TYPE_HEADER = "header";
+    public static final String TYPE_DIVIDER = "divider";
 
     /** Generous cycle guard for JSON/JS parser (no practical limit on nesting). */
     public static final int MAX_PARSE_DEPTH = 64;
@@ -320,8 +322,12 @@ public class OverlayDialogActivity extends Activity {
         public List<MenuNode> fields;
         public List<MenuNode> children;
 
+        public boolean isDecorative() {
+            return TYPE_HEADER.equals(type) || TYPE_DIVIDER.equals(type);
+        }
+
         public boolean isInteractiveLeaf() {
-            return !TYPE_ITEM.equals(type);
+            return !TYPE_ITEM.equals(type) && !isDecorative();
         }
     }
 
@@ -1208,9 +1214,33 @@ public class OverlayDialogActivity extends Activity {
             empty.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 24), UiKit.dp(this, 16), UiKit.dp(this, 24));
             mTreeListContainer.addView(empty);
         } else {
+            boolean prevDecorative = true;
             for (int i = 0; i < items.size(); i++) {
-                if (i > 0) mTreeListContainer.addView(UiKit.makeInsetDivider(this, mLight));
                 final MenuNode node = items.get(i);
+                if (TYPE_DIVIDER.equals(node.type)) {
+                    View gap = new View(this);
+                    gap.setBackgroundColor(mLight ? 0x0A000000 : 0x12FFFFFF);
+                    mTreeListContainer.addView(gap, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 6)));
+                    prevDecorative = true;
+                    continue;
+                }
+                if (TYPE_HEADER.equals(node.type)) {
+                    if (i > 0 && !prevDecorative) {
+                        mTreeListContainer.addView(fullDivider());
+                    }
+                    TextView hdr = new TextView(this);
+                    hdr.setText(UiKit.parseRichText(node.title == null ? "" : node.title));
+                    hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    hdr.setTypeface(Typeface.DEFAULT_BOLD);
+                    hdr.setTextColor(ThemeManager.textMuted(mLight));
+                    hdr.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 5));
+                    mTreeListContainer.addView(hdr);
+                    prevDecorative = true;
+                    continue;
+                }
+                if (i > 0 && !prevDecorative) mTreeListContainer.addView(UiKit.makeInsetDivider(this, mLight));
+                prevDecorative = false;
                 final boolean hasSub = !node.isInteractiveLeaf()
                         && node.children != null && !node.children.isEmpty();
 

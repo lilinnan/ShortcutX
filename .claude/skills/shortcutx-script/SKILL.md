@@ -68,6 +68,8 @@ function main(ctx) {
 - `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
 - 无限级弹窗菜单：`api.menu(title, items)` / `api.menuEx(title, items)` 支持**无限层级**列表跳转与多种交互控件（`type`）：
   - `item`（默认）：普通选项或带 `children`/`items` 的子菜单（无限嵌套）
+  - `header`（别名 `section`/`group`）：不可点击的小号分组标题，用于同页视觉分块
+  - `divider`（别名 `separator`/`line`）：同页分割带，用于分隔不同功能区
   - `input` / `text`：文本输入框（`defaultValue`, `hint`, `multiline`）
   - `password`：密码输入框（带显示/隐藏切换）
   - `number` / `integer` / `decimal`：数字/小数输入（`min`, `max`, `defaultValue`, `hint`）

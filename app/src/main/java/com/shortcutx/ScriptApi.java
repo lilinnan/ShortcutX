@@ -611,6 +611,14 @@ public class ScriptApi {
             case "rate":
             case "star":
                 return OverlayDialogActivity.TYPE_RATING;
+            case "header":
+            case "section":
+            case "group":
+                return OverlayDialogActivity.TYPE_HEADER;
+            case "divider":
+            case "separator":
+            case "line":
+                return OverlayDialogActivity.TYPE_DIVIDER;
             default:
                 return OverlayDialogActivity.TYPE_ITEM;
         }
