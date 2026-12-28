@@ -40,6 +40,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:label="@string/app_name"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -50,7 +51,6 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
-
         <activity
             android:name=".TriggerConfigActivity"
             android:exported="false"
@@ -75,6 +75,12 @@
             android:name=".AppPickerActivity"
             android:exported="false"
             android:label="选择应用"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".SettingsDetailActivity"
+            android:exported="false"
+            android:label="设置详情"
             android:windowSoftInputMode="adjustResize" />
 
         <!-- Share-sheet target: share text/images/files into a selected ShortcutX script -->
@@ -120,7 +126,7 @@
         <!-- Receives script dispatch calls from system_server (MainHook) -->
         <provider
             android:name=".ScriptDispatchProvider"
-            android:authorities="com.shortcutx.provider"
+            android:authorities="com.lilinnan.shortcutx.provider"
             android:exported="true"
             android:grantUriPermissions="true" />
 
@@ -129,14 +135,14 @@
             android:name=".FridaScriptReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.shortcutx.action.FRIDA_NEED_SCRIPT" />
+                <action android:name="com.lilinnan.shortcutx.action.FRIDA_NEED_SCRIPT" />
             </intent-filter>
         </receiver>
 
         <!-- Shares screenshot files safely via content:// URIs -->
         <provider
             android:name=".ScreenshotFileProvider"
-            android:authorities="com.shortcutx.fileprovider"
+            android:authorities="com.lilinnan.shortcutx.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>

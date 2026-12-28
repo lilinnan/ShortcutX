@@ -6,7 +6,7 @@ description: 在电脑端为 ShortcutX（Android / HyperOS 的 Xposed 快捷键�
 # ShortcutX 脚本生成（PC 端）
 
 ShortcutX 的脚本是运行在 **Mozilla Rhino 1.7.15（VERSION_ES6 解释模式）** 里的 JavaScript，
-通过全局对象 `api` 调用 130+ 个宿主能力。手机端的 ShortcutX 暴露了本机 HTTP JSON API
+通过全局对象 `api`（5 个顶层基础方法 + 13 个模块化命名空间：`api.ui` / `api.app` / `api.screen` / `api.net` / `api.ai` / `api.store` / `api.fs` / `api.clipboard` / `api.device` / `api.media` / `api.shell` / `api.frida` / `api.util`）调用 150+ 个宿主能力。手机端的 ShortcutX 暴露了本机 HTTP JSON API
 （`127.0.0.1:18765`），可以用 `adb forward` 映射到电脑上直接创建、运行、调试脚本。
 
 ## 第 1 步：连通手机上的 ShortcutX API
@@ -35,9 +35,8 @@ curl -s http://127.0.0.1:18765/api/docs > docs.json
 python -c "import json;print(json.load(open('docs.json',encoding='utf-8'))['docs'])"
 ```
 
-- **只能使用 `/api/docs` 里列出的 `api.*` 方法**，签名、参数顺序、返回值以文档为准
-  （返回 JSON 字符串的方法用 `JSON.parse` 解析）。
-- 默认 `/api/docs` 是给 AI 的精简文档（**不包含 Frida 注入** `api.frida*` / `sxExport` 等，
+- **只能使用 `/api/docs` 里列出的 `api.<module>.*` 方法**（旧版扁平顶层方法如 `api.screenshot` / `api.httpGet` / `api.storeGet` 已全部移除），签名、参数顺序、返回值以文档为准。
+- 默认 `/api/docs` 是给 AI 的精简文档（**不包含 Frida 注入** `api.frida.*` / `sxExport` 等，
   App 内无法获取其他 App 的源码，不要生成 Frida 注入脚本）。只有用户明确要求且手动编写时才考虑 `?full=1`。
 - 需要示例可看模板：`curl -s http://127.0.0.1:18765/api/templates`
 
@@ -49,80 +48,82 @@ python -c "import json;print(json.load(open('docs.json',encoding='utf-8'))['docs
 
 function main(ctx) {
     api.log("trigger=" + ctx.triggerAction + " locked=" + ctx.isScreenLocked);
-    var path = api.screenshot();
+    var path = api.screen.capture();
     if (!path) {
         api.toast("截图失败，请确认 Root 已授权");
         return;
     }
-    api.shareImage("com.mutangtech.qianji", "com.mutangtech.qianji.auto.ocr.OcrShareActivity", path);
+    api.app.shareImage("com.mutangtech.qianji", "com.mutangtech.qianji.auto.ocr.OcrShareActivity", path);
 }
 ```
 
 硬性规则：
 - 顶部注释 `// @name 简短中文名` 和 `// @description 一句话说明`（App 列表和备份会用到）。
 - 必须定义入口函数 `function main(ctx) { ... }`；没有 `main` 会报错。已移除 `init(ctx)`。
-- 可选设置函数 `function settings(ctx) { ... }`：用户可在脚本列表或编辑器 `···` 菜单点击 **「脚本设置」** 运行，搭配 `api.menuEx` / `api.form` 管理当前脚本自己的配置。
-- **脚本独立目录与持久化空间**：每个脚本独立存储于 `/data/data/com.shortcutx/files/<scriptId>/`（包含 `script.js`、`meta.json`、`prefs.xml`、`internal.xml`、`frida_<pkg>.js`）。`api.storeGet / storeSet / storeRemove / storeClear / storeKeys` 自动隔离在专属 `prefs.xml` 内，`internal.xml` 仅框架内部使用（脚本不可访问）；删除脚本时自动删除整个目录。
+- 可选设置函数 `function settings(ctx) { ... }`：用户可在脚本列表或编辑器 `···` 菜单点击 **「脚本设置」** 运行，搭配 `api.ui.form` / `api.ui.open` 管理当前脚本自己的配置。
+- **脚本独立目录与持久化空间**：每个脚本独立存储于 `/data/data/com.shortcutx/files/<scriptId>/`（包含 `script.js`、`meta.json`、`prefs.xml`、`internal.xml`、`frida_<pkg>.js`）。`api.store.get / set / remove / clear / keys` 自动隔离在专属 `prefs.xml` 内（`api.store.keys()` 直接返回原生 JS 字符串数组），`internal.xml` 仅框架内部使用（脚本不可访问）；删除脚本时自动删除整个目录。
 - **Frida 扩展脚本按脚本隔离**：每个脚本可通过菜单「Frida 扩展脚本」或 HTTP REST API（`GET/PUT/DELETE /api/scripts/{id}/frida/{pkg}`、`POST /api/scripts/{id}/frida/{pkg}/call`）为多个目标 App 分别维护 `frida_<pkg>.js`。目标 App 内通过独立方法表 `__sx_tables[scriptId][method]` 完全隔离，无方法名前缀，同名函数互不覆盖。
 - **分享入口**：用户可在脚本列表或编辑器 `···` 菜单点「设为分享入口」。在系统分享面板点击「用 ShortcutX 脚本处理」时，仅开启 1 个脚本会直接运行，开启多个则弹出只包含已开启脚本的选择列表（支持 Direct Share 的原生面板也会同步显示）。
 - `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
-- **`api.confirm(title, message, options?)`**：支持可选第 3 参数 `{ buttons?, confirmText?, cancelText?, cancelOnTouchOutside? }`（可在 `keepOpen: true` 的 `menuEx` 上层直接叠加弹出，不会关掉底层主弹窗）；`action: "confirm"` 返回 `true`，其余返回 `false`。
-- 无限级弹窗菜单：`api.menu(title, items)` / `api.menuEx(title, items)` 支持**无限层级**列表跳转与多种交互控件（`type`）：
-  - `item`（默认）：普通选项或带 `children`/`items` 的子菜单（无限嵌套）
-  - `header`（别名 `section`/`group`）：不可点击的小号分组标题，用于同页视觉分块
-  - `divider`（别名 `separator`/`line`）：同页分割带，用于分隔不同功能区
-  - `input` / `text`：文本输入框（`defaultValue`, `hint`, `multiline`）
-  - `password`：密码输入框（带显示/隐藏切换）
-  - `number` / `integer` / `decimal`：数字/小数输入（`min`, `max`, `defaultValue`, `hint`）
-  - `date`：日期滚轮选择器（`defaultValue` 如 `"2026-12-27"`，可选 `format`，默认 `yyyy-MM-dd`）
-  - `time`：24 小时时间滚轮选择器（`defaultValue` 如 `"14:30"`，可选 `format`，默认 `HH:mm`）
-  - `datetime`：日期+时间组合滚轮选择器（`defaultValue` 如 `"2026-12-27 14:30"`，可选 `format`，默认 `yyyy-MM-dd HH:mm`）
-  - `slider` / `range`：滑块（`min`, `max`, `step`, `unit`, `defaultValue`）
-  - `switch` / `toggle` / `bool`：开关项（`defaultValue: "true"/"false"`，点击翻转并返回新值；设 `onConfirm: "stay"` 可原地切换不关闭）
-  - `select` / `radio` / `single`：单选子页面（`options: [...]`, `defaultValue`），点击进入当前弹窗内的单选列表页，选中后配合 `onConfirm: "back"` 自动更新上级预览并返回上一级，无需关闭重开！
-  - `form`：同页多字段表单子页面（`fields: [...]`，支持 `input`/`password`/`number`/`decimal`/`switch`/`slider`），直接在当前弹窗内平滑切换到多字段编辑页；点确定且 `onConfirm: "back"` 时会把所有字段键值自动合并进 `values` 并返回上一级！
-  - `multi` / `checkbox`：多选列表（`options: [...]`, `defaultValue` 为逗号分隔或数组；`menuEx` 额外返回 `selected` 数组）
-  - `color`：颜色选择（预设色盘 + `#RRGGBB` 输入）
-  - `image` / `img` / `photo`：弹窗内图片预览子页（`path` / `imagePath` / `src`，可选 `subtitle` 说明与 `confirmText`），点返回平滑滑回上一级，零关窗闪烁
-  - `rating` / `rate`：评分选择（`max` 默认 5，`defaultValue`）
-  - `menu` 返回选中/编辑后的字符串（取消返回 `""`），`menuEx` 返回 JSON `{"value","title","type","path","key?","text?","selected?","values?"}`（取消返回 `""`）。支持连续串联调用 `choose` / `menu` / `menuEx` / `confirm` / `prompt`。
-  - **根页面与子菜单底部按钮栏（第 3 参数 `options`）**：
-    - `api.menu(title, items, options?)` / `api.menuEx(title, items, options?)` 支持第 3 参数 `{ confirmText?, cancelText?, confirmValue?, confirmDisabled?, confirmDisabledReason?, showCancel?, buttons?, cancelOnTouchOutside?, keepOpen?, interceptBack?, popToDepth?, navPath?, onCancel?, showBreadcrumb?, showPath?, showSelectedCount? }`；
-    - **`buttons: [...]`（支持 1 / 2 / 3+ 个完全自定义底部按钮）**：每项 `{ text, bg?, textColor?, bold?, action?: "confirm"|"cancel"|"back"|"close"|"event", value?, disabled?, disabledReason? }`。`bg` / `textColor` 支持任意十六进制色值（如 `"#07C160"` / `"#FA5151"` / `"#1AFFFFFF"`），完全自由定义按钮数量、顺序与配色。
-    - **`cancelOnTouchOutside: false`**（别名 `dismissOnTouchOutside` / `cancelable`）：点击弹窗外部遮罩不关闭弹窗（不影响系统返回键及 `interceptBack`）。
-    - **`type: "form"`** 默认不再在右侧自动显示 `N 项` 角标（需要时自行传 `right`）。
-    - **`showBreadcrumb: false`**（别名 `showPath: false`）：隐藏子页标题下方自动渲染的上级路径面包屑（可在根 `options`、子页节点或叶子节点上配置）。
-    - **`showSelectedCount: true`**：用于 `type: "multi"` 多选页，勾选/取消时顶部标题实时显示 `原标题（已选 N）`；`multi` 的 `defaultValue` 原生支持 JS 数组、JSON 数组字符串及逗号分隔字符串。
-    - **`interceptBack: true`**（需配合 `keepOpen: true`）：用户在子级或编辑页点左上角返回、底部「返回」或系统返回键时不再静默退栈，而是向 JS 返回 `{ action: "back", source: "header"|"button"|"system", value: "__back__", type: "back", title, depth, path, key?, values? }`，由 JS 决定退回上一层（`popToDepth: ev.depth - 1`）、留在当前层或关闭。
-    - **`onCancel: "intercept"`**（配合 `keepOpen: true`）：根页面点「取消」或系统返回键也**不关闭窗口**，而是向 JS 返回 `{ action: "cancel", source: "button"|"system", value: "cancel", type: "cancel", depth: 1, values }`，便于实现无闪烁「再按一次返回退出」；真正退出时调用 `api.closeMenu()`。
-    - **`keepOpen: true`（推荐用于动态重算/实时分摊/校验流程）**：点击任意叶子项、提交 `form` 或点确认按钮时**窗口不关闭**，直接返回事件 JSON 给 JS；JS 重算后再次调用 `api.menuEx(newTitle, newItems, { ..., keepOpen: true })` 会**原地无缝刷新**并等待下一次操作（默认退回第 1 层根页；可传 **`popToDepth: 2`** 按当前层数保留并刷新对应子页，或传 **`navPath: ["商品1", "分类"]`** 按标题精准定位到刷新后的指定子页！）。最后调 `api.closeMenu()` 关闭弹窗（用户点取消/点外部则自动关闭并返回 `""`）。
-    - **`confirmDisabled: true` + `confirmDisabledReason`**：底部确认按钮置灰，用户点击时弹出 Toast 说明原因。
-    - **富文本与样式**：`title` / `subtitle` / `right` 均自动支持轻量 HTML（`<b>加粗</b>`、`<i>斜体</i>`、`<u>下划线</u>`、`<s>删除线</s>`、`<font color="#07C160">变色</font>`、`<small>`/`<big>`）；也可直接传节点字段：`checked`（右侧渲染原生绿色 `✓`）、`color`/`bold`/`italic`/`underline`/`strike`、`titleColor`/`titleBold`/`titleItalic`、`subtitleColor`/`subtitleBold`/`subtitleItalic`、`rightColor`/`rightBold`/`rightItalic`。
-    - **`menuEx` 返回约定**：`type: "form"` 暂存进 `values` 时为**扁平写入** `values[field.key] = value`；也可调用 `api.updateMenu(title, items, options?)` 原地无闪屏刷新。
-  - **自定义确定/取消行为**（任意节点可选字段）：
-    - `onConfirm`: `"close"`（默认，关闭并返回） | `"back"`（暂存新值并更新上级列表右侧预览，返回上一级继续配置，最后由提交项统一通过 `values` 对象带回全部已改值） | `"stay"`（开关原地翻转不关闭）
-    - `onCancel`: `"back"`（子级/编辑页默认：返回上一级，按钮自动显示「返回」） | `"close"`（根级默认：关闭整个弹窗，按钮显示「取消」）
-    - `confirmText` / `cancelText`: 自定义底部按钮文字。
-- 更多 UI 弹窗 API（均居中毛玻璃样式、免悬浮窗权限）：
-  - `api.showLoading(title, message?)` / `api.updateLoading(message, title?)` / `api.hideLoading()`：非阻塞加载动画弹窗
-  - `api.showProgress(title, max?, message?)` / `api.updateProgress(current, message?, max?)` / `api.hideProgress()`：非阻塞水平进度条弹窗
-  - `api.showResult(title, message, status?)`：状态结果卡（`success` / `error` / `warn` / `info`）
-  - `api.showText(title, text)`：可滚动、可一键复制的等宽文本展示框
-  - `api.showImage(imagePath, title?, message?)`：本地图片/截图预览确认弹窗，返回布尔值
-  - `api.countdown(title, message, seconds)`：倒计时自动执行弹窗，点取消返回 `false`
-  - `api.form(title, fields)`：单页多字段表单（`input`/`password`/`number`/`decimal`/`switch`/`slider`），返回 JSON 对象字符串 `{ key: value, ... }`，取消返回 `""`
-- 网络与 Shell 补充：
-  - `api.httpUpload(url, filePath, fileField, formFieldsJson?, headersJson?)`：原生 `multipart/form-data` 上传文件
-  - `api.shell(cmd)` 运行在 App 隔离 mount namespace；若需访问其他 App 的 `/data/data/<pkg>`，请改用 `api.shellMaster(cmd)`（`su -mm -c`）
-  - `api.openAiChat(prompt)` 支持单参数调用（第 2 参数 `imagePath` 可选）
+- **新一代声明式弹窗引擎 `api.ui`（免悬浮窗权限、支持多实例叠加、直接返回原生 JS 对象，无需 `JSON.parse`，脚本退出自动清理残留弹窗）**：
+  - **Core 核心层（全场景自由自定义）**：
+    - `var dlg = api.ui.open(spec)`：打开持久化可编程弹窗，返回 `DialogSession` 句柄；
+    - `var ev = api.ui.show(spec)`：一次性自定义弹窗，点按钮/条目/提交/倒计时后自动关闭并返回原生事件对象（取消返回 `null`）；
+    - `api.ui.closeAll()`：一键关闭当前脚本打开的全部弹窗。
+  - **窗口配置（`spec` 顶层字段）**：
+    - `position`: `"center"`（居中毛玻璃卡片） | `"bottom"`（底部抽屉 BottomSheet） | `"top"` | `"fullscreen"`
+    - `width`: 比例（如 `0.92`）或固定 dp（如 `320`）或 `"full"`；`maxHeight`: 屏幕比例（默认 `0.78`）；`dim`: 遮罩透明度（默认 `0.45`）；`radius`: 圆角 dp（默认 `22`）；`bgColor`；`theme`: `"auto"|"light"|"dark"`；`animation`: `"scale"|"slide_up"|"slide_down"|"fade"|"none"`
+    - `cancelOnTouchOutside` / `cancelOnBack` / `cancelable`；`interceptClose: true`（拦截遮罩/返回键/关闭按钮，改为派发 `{ type: "close_request" }` 或 `{ type: "back" }` 事件由 JS 决定，完美实现二次确认/防误触）；`excludeFromScreenshot: true`（别名 `hideInScreenshot` / `skipScreenshot`，调用 `api.screen.capture()` / `captureRegion()` / `captureToGallery()` 时自动透明穿透，不截到弹窗也不留黑块，适合先弹 `loading` 再截屏降低用户延迟感知）；`secure: true`（加系统 `FLAG_SECURE` 防录屏/最近任务预览）
+    - `page`（也可直接扁平写在顶层）：`{ id?, title?, subtitle?, showBreadcrumb?, padded?, header?: { hidden?, align?, showBack?, divider?, actions?: [...] }, body: [...], footer?: [...] | { layout: "row"|"column"|"end", divider?, buttons: [...] } }`
+  - **28+ 声明式组件（`body` 任意嵌套与自由混排）**：
+    - 布局容器：`column`（`children, gap, padding, bg, radius`）、`row`（子项支持 `weight`/`width`）、`card`（圆角分组卡片，纯列表项自动带细分割线）、`grid`（`columns, gap, children`）、`tabs`（分段选项卡）、`collapsible`（可折叠面板）
+    - 展示与媒体：`text`（富文本 `<b><i><u><s><font color>` + `mono/selectable/copyable/size/color/align`）、`header`、`divider`（`style: "line"|"inset"|"space"`）、`banner`（`status: info|success|warn|error`）、`status`（居中状态图标卡）、`kv`（键值行或 `layout:"row"` 横向指标卡）、`tags`（自动换行标签/徽章组，支持可点击）、`image`（`path`/`base64`/`fit`/`height`/`caption`/`clickable`）、`progress`（`value/max/label/showPercent/indeterminate`）、`spinner`（`text/subtext/inline`）、`countdown`（`seconds/format`，结束自动派发 `timeout`）
+    - 交互与表单控件（带 `id`/`key` 自动实时汇总到 `ev.values`；所有顶层块级组件 100% 等宽对齐，`item`/`switch` 放入 `card` 内自动去框融合）：`list`（支持 `items`/`children`、独立搜索源 `searchItems`、默认开启 `deepSearch` 原生穿透任意层级 `children` 搜索并自动补路径副标题、`autoPush: false` 交由脚本控跳转、条目可选 `keywords` 拼音/别名匹配、`dlg.patch(listId, { items })` 局部无失焦更新；点击条目若条目有 `id` 则 `ev.id=item.id`、否则 `ev.id=list.id`，均带 `ev.value=item.value`）、`item`（支持 `title/subtitle/right/badge/badgeColor/checked/chevron/danger/disabled/clickable/value/close/keywords/autoPush`、`titleColor/color`、`titleBold/bold`、`titleItalic`、`titleUnderline`、`titleStrike`、`subtitleColor/Bold/Italic`、`rightColor/Bold/Italic` 及声明式 `children`/`page` 自动推入子页）、`button`（`variant: primary` 微信绿 `#07C160` | `secondary` | `danger` `#FA5151` | `outline` | `ghost`，均支持 `bg`/`bgColor`、`color`/`textColor`、`borderColor`、`bold`、`radius`、`weight`、`disabled`、`disabledReason`、`action: event|submit|back|close`）、`input`/`password`/`number`/`decimal`/`textarea`（支持 `required/min/max/error/showClear/autoFocus` 推入子页自动拉起键盘/`minLines`/`maxLines`/`onChange`）、`switch`、`slider`（`min/max/step/unit/showStepper`）、`select`（`style: "list"|"chips"`, `searchable`, `searchHint`, `onChange: true` 点选即返回）、`multi`（`style: "list"|"chips"`, `showCount: true` 自动同步更新当前页标题为 `原标题（已选 N）`, `searchable`, `searchHint`, `maxSelect`，返回原生数组）、`date`/`time`/`datetime`（原生滚轮选择器）、`color`（色盘+Hex）、`rating`、`search`（`target: "<listId|selectId|multiId>"` 原生即时过滤）
+    - **`onChange` 派发规则**：`tabs` 默认 `onChange: true`；`search` 无 `target` 时默认 `onChange: true`；`switch`/`input`/`slider`/`select`/`multi`/`rating` 默认 `onChange: false`（仅在点按钮/提交时随 `ev.values` 汇总，设 `onChange: true` 才会每次变动主动推送 `{ type: "change" }`）。
+  - **`DialogSession` 句柄方法**：
+    - `dlg.waitEvent(timeoutMs?)`：阻塞等待下一事件，返回原生 JS 对象 `{ type: "click"|"change"|"submit"|"back"|"close_request"|"timeout", id, value, source: "button"|"item"|"header"|"system"|"outside"|控件类型, pageId, depth, path, values }`，窗口关闭返回 `null`
+    - `dlg.render(pageSpec)` / `dlg.update(pageSpec)`：原地刷新当前页（同 `pageId` 默认保留滚动位置，异 `pageId` 回到顶部，支持 `preserveScroll` 显式覆写）
+    - `dlg.patch(id, props)`：按组件或按钮 `id` 零闪烁原地增量更新（支持 body 组件、`list` 的 `{ items, searchItems, emptyText }` 局部更新以及 footer/header 按钮：`text/value/error/disabled/visible/bg/bgColor/color/textColor/variant/bold/title/right/checked` 等）
+    - `dlg.push(pageSpec)` / `dlg.pop(count?)` / `dlg.popTo(pageIdOrDepth)`：多页导航栈平滑切换（原生自动记忆每一页的 `scrollY`，返回上一页精准恢复原位）
+    - `dlg.getDepth()` / `dlg.getPageId()` / `dlg.getPath()`：同步查询当前真实导航栈状态（无需脚本镜像维护 `navStack`！）
+    - `dlg.getValues()` / `dlg.setValue(id, val)` / `dlg.setTitle(title, subtitle?)` / `dlg.setProgress(cur, label?, max?)` / `dlg.setLoading(text, subtext?)` / `dlg.toast(msg)` / `dlg.isOpen()` / `dlg.close()`
+  - **Sugar 快捷层（一行搞定常见场景，全部基于 Core 引擎）**：
+    - `api.ui.alert(title, message, options?)` → `boolean`
+    - `api.ui.confirm(title, message, options?)` → `boolean`（支持 `{ confirmText, cancelText, danger, buttons }`，可直接叠加在已有弹窗上方）
+    - `api.ui.prompt(title, hintOrOptions?, defaultValue?)` → `string | null`
+    - `api.ui.choose(title, items, options?)` / `api.ui.sheet(title, items, options?)` → 索引 `number`（`-1` 取消；支持 `{ searchable: true }`）
+    - `api.ui.pick(title, items, options?)` → `{ index, title, value } | null`
+    - `api.ui.multiPick(title, items, options?)` → `string[] | null`
+    - `api.ui.form(title, fields, options?)` → `{ key: value, ... } | null`（支持所有控件与展示组件混排 + 校验）
+    - `api.ui.pickDate(title, defaultValue?, options?)` / `api.ui.pickTime(...)` / `api.ui.pickDateTime(...)` → 格式化时间字符串或 `null`
+    - `api.ui.pickColor(title, defaultHex?, options?)` → `"#RRGGBB" | null`
+    - `api.ui.pickSlider(title, { value, min, max, step, unit })` → `number | null`
+    - `api.ui.pickRating(title, defaultScore?, { max })` → `number | null`
+    - `api.ui.loading(title, message?, options?)` → `DialogSession`（非阻塞，`setLoading()` / `close()`；支持 `{ excludeFromScreenshot: true }`）
+    - `api.ui.progress(title, max?, message?, options?)` → `DialogSession`（非阻塞，`setProgress(cur, label?, max?)` / `close()`；支持 `{ excludeFromScreenshot: true }`）
+    - `api.ui.result(status, title, message?, options?)` → `boolean`
+    - `api.ui.text(title, content, options?)` → `boolean`（带一键复制）
+    - `api.ui.image(path, title?, message?, options?)` → `boolean`
+    - `api.ui.countdown(title, message, seconds, options?)` → `boolean`
+- 模块化命名空间速查：
+  - **顶层基础方法**：`api.log(msg)` / `api.toast(msg)` / `api.sleep(ms)` / `api.sleepUntil("HH:mm")` / `api.getScriptId()`
+  - **`api.net`**：`get(url, headers?)`、`post(url, body, headers?)`（`body`/`headers` 支持原生 JS 对象或字符串）、`upload(url, filePath, fileField, formFields?, headers?)`、`ping`、`isAvailable`、`type`、`ip`、`wifiSsid`、`parseUrl`
+  - **`api.shell`**：`exec(cmd)`（App 隔离 mount namespace）；若需访问其他 App 的 `/data/data/<pkg>`，请改用 `execMaster(cmd)`（`su -mm -c`）
+  - **`api.ai`**：`chat(prompt, imagePath?)`（支持单参数文本或双参数图文多模态）
+  - **`api.app`（HyperOS 四档省电策略与临时保活，需 Root）**：
+    - `api.app.getPowerPolicy(pkg)` → 原生 JS 对象 `{ packageName, policy, delayMin, noRestrict, milletNoRestrict, standbyBucket, standbyBucketName, deviceIdleWhitelist, frozen, appOps }`
+    - `api.app.setPowerPolicy(pkg, policy, delayMin?)` → `boolean`（四档：`noRestrict` / `miuiAuto` / `restrictBg` / `noBg`，同步写入 PowerKeeper + `MILLET_NO_RESTRICT_APP`）
+    - `api.app.isNoRestrict(pkg)` / `api.app.setNoRestrict(pkg, true|false)` / `api.app.noRestrictList()`
+    - `var snap = api.app.acquireKeepAlive(pkg)` + `api.app.restoreKeepAlive(snap)`（推荐 `try ... finally` 包裹：临时全链路放开并立即解冻，结束时按原快照精确还原；脚本异常退出框架亦会自动兜底恢复）
+    - `api.app.thaw(pkg)` → 立即解冻进程（Greezer + cgroup v2）
 - **Rhino ES6 限制**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
   **禁止** `async/await`、可选链 `?.`、空值合并 `??`、`console.log`、`setTimeout`、`Promise`、ES2020+ 新语法。
   等待用 `api.sleep(毫秒)`；写日志用 `api.log()`。
-- 脚本是同步顺序执行的；网络请求用 `api.httpGet/httpPost`（同步阻塞）。
-- `api.*` 返回值已是原生 JS 类型（字符串就是 `string`，可直接 `trim/replace/JSON.parse`）；**不要把字符串再 `JSON.stringify`**（会变成外层带引号、内部 `\"` 转义的字符串字面量）；解析大模型/接口返回的 JSON 文本前先 `String(x).trim()` 并去掉 ``` 代码块标记；`typeof x === "object"` 兜底只应用于真正的 JS 对象，不要对字符串返回值做 `JSON.stringify`。
+- 脚本是同步顺序执行的；网络请求用 `api.net.get/post/upload`（同步阻塞）。
+- `api.*` 返回值已是原生 JS 类型（结构化返回值直接为 JS 对象/数组，字符串就是 `string`，可直接 `trim/replace/JSON.parse`）；**不要把字符串再 `JSON.stringify`**（会变成外层带引号、内部 `\"` 转义的字符串字面量）；解析大模型/接口返回的 JSON 文本前先 `String(x).trim()` 并去掉 ``` 代码块标记；`typeof x === "object"` 兜底只应用于真正的 JS 对象，不要对字符串返回值做 `JSON.stringify`。
 - 不要凭空编造 `api.*` 方法——拿不准就重新查 `/api/docs`。
-- 涉及 `api.reboot` / `api.softReboot` / `api.deleteFile` / `api.forceStopApp` / `api.killBackgroundApps`
-  / `api.setAirplaneMode` 等破坏性或影响系统状态的调用，先向用户确认再生成/运行。
+- 涉及 `api.device.reboot` / `api.device.softReboot` / `api.fs.delete` / `api.app.forceStop` / `api.app.killBackground`
+  / `api.device.setAirplaneMode` 等破坏性或影响系统状态的调用，先向用户确认再生成/运行。
 
 ## 第 4 步：部署与调试（HTTP API）
 
@@ -190,53 +191,63 @@ curl -s "http://127.0.0.1:18765/api/logs?limit=20"
 ## 常见写法速查
 
 ```javascript
-// 可选一次性初始化（首次运行或代码修改后自动执行一次）
-function init(ctx) {
-    if (!api.storeGet("note_default", "")) {
-        api.storeSet("note_default", "默认内容");
-    }
-}
-
 // 读取触发上下文
 api.log("action=" + ctx.triggerAction + " fg=" + ctx.foregroundApp);
 
-// 弹出单级选择菜单（返回索引，取消返回 -1）
-var idx = api.choose("快捷操作", ["选项A", "选项B"]);
+// 1) 底部 ActionSheet / 可搜索列表单选
+var idx = api.ui.sheet("快捷操作", ["截图记账", "切换手电筒", { title: "重置配置", danger: true }]);
 if (idx === 0) { /* ... */ }
 
-// 弹出无限级自定义菜单（支持日期/时间/日期时间/文本/密码/数字/滑块/开关/多选/颜色/评分）
-var raw = api.menuEx("自定义弹窗", [
-    {
-        title: "日期与时间",
-        children: [
-            { title: "选择日期", type: "date", key: "date", defaultValue: "2026-12-27" },
-            { title: "选择时间", type: "time", key: "time", defaultValue: "14:30" },
-            { title: "日期时间", type: "datetime", key: "dt", defaultValue: "2026-12-27 14:30" }
-        ]
-    },
-    {
-        title: "输入与控件",
-        children: [
-            { title: "自定义备注", type: "input", key: "note", defaultValue: api.storeGet("note_default", "默认内容"), hint: "请输入", multiline: true },
-            { title: "金额", type: "decimal", key: "amount", defaultValue: "28.5", min: 0, max: 99999 },
-            { title: "亮度", type: "slider", key: "bright", defaultValue: "60", min: 0, max: 100, step: 5, unit: "%" },
-            { title: "自动同步", type: "switch", key: "sync", defaultValue: "true" },
-            { title: "标签多选", type: "multi", key: "tags", options: ["餐饮", "交通", "购物"], defaultValue: "餐饮" },
-            { title: "颜色", type: "color", key: "color", defaultValue: "#07C160" },
-            { title: "评分", type: "rating", key: "rate", defaultValue: "4", max: 5 }
-        ]
-    }
+// 2) 单页多字段表单（返回值已是原生 JS 对象，无需 JSON.parse）
+var data = api.ui.form("记一笔", [
+    { type: "decimal", id: "amount", label: "金额", required: true, min: 0, value: "28.5" },
+    { type: "select", id: "cat", label: "分类", style: "chips", options: ["餐饮", "交通", "购物"], value: "餐饮" },
+    { type: "date", id: "date", label: "日期", value: "2026-12-28" },
+    { type: "switch", id: "reimburse", title: "可报销", value: false }
 ]);
-if (raw) {
-    var picked = JSON.parse(raw); // { value, title, type, path, key?, text?, selected? }
-    api.log(picked.key + " = " + picked.value);
+if (data) {
+    api.log(data.cat + " ¥" + data.amount + " 报销=" + data.reimburse);
+}
+
+// 3) 持久化交互式弹窗（自由混排 + 原地 patch + 多页 push/pop + 叠加确认框）
+var dlg = api.ui.open({
+    position: "center",
+    cancelOnTouchOutside: false,
+    interceptClose: true,
+    title: "任务面板",
+    body: [
+        { type: "banner", id: "tip", status: "info", text: "点击开始执行批量同步" },
+        { type: "progress", id: "prog", value: 0, max: 100, label: "等待开始" }
+    ],
+    footer: [
+        { id: "cancel", text: "关闭", action: "close" },
+        { id: "start", text: "开始", variant: "primary" }
+    ]
+});
+while (dlg.isOpen()) {
+    var ev = dlg.waitEvent();
+    if (!ev) break;
+    if (ev.type === "close_request") {
+        if (api.ui.confirm("确认退出？", "任务尚未完成", { danger: true })) {
+            dlg.close();
+            break;
+        }
+    } else if (ev.id === "start") {
+        dlg.patch("start", { disabled: true, text: "执行中..." });
+        for (var p = 20; p <= 100; p += 20) {
+            api.sleep(300);
+            dlg.patch("prog", { value: p, label: "已完成 " + p + "%" });
+        }
+        dlg.patch("tip", { status: "success", text: "同步完成！" });
+        dlg.patch("start", { disabled: false, text: "重新执行" });
+    }
 }
 
 // 解析 HTTP JSON
-var resp = api.httpGet("https://example.com/api");
+var resp = api.net.get("https://example.com/api");
 try { var data = JSON.parse(resp); api.log(data); } catch (e) { api.log("解析失败: " + e); }
 
 // 持久化变量（跨触发）
-var count = parseInt(api.storeGet("count", "0"), 10) + 1;
-api.storeSet("count", String(count));
+var count = parseInt(api.store.get("count", "0"), 10) + 1;
+api.store.set("count", String(count));
 ```

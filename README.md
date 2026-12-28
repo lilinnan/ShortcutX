@@ -34,9 +34,9 @@
 
   function main(ctx) {
       api.log("触发: " + ctx.triggerAction + ", 锁屏: " + ctx.isScreenLocked);
-      var path = api.screenshot();
+      var path = api.screen.capture();
       if (path) {
-          api.shareImage(
+          api.app.shareImage(
               "com.mutangtech.qianji",
               "com.mutangtech.qianji.auto.ocr.OcrShareActivity",
               path
@@ -57,13 +57,13 @@
 
 ### 4. AI 脚本工作室（与脚本存储完全隔离）
 - 独立 **「设置」** Tab 配置 OpenAI 兼容接口（内置 **DeepSeek V3 / R1**、OpenAI、Gemini 兼容、SiliconFlow 一键预设），支持连通性测试；AI 请求有独立超时：连接 15 秒、响应等待默认 120 秒（可在设置中调整 10–600 秒）、总超时上限 = 连接 + 响应，超时 / HTTP 错误统一返回 `【AI错误】...` 明确原因。
-- **安全隔离**：AI 配置存储在独立的私有 [AiConfigStore.java](file:///D:/AntigravityProjects/ShortcutX/app/src/main/java/com/shortcutx/AiConfigStore.java)（`shortcutx_ai_config`），脚本调用 `api.storeGet()` **无法读取** API Key。
+- **安全隔离**：AI 配置存储在独立的私有 [AiConfigStore.java](file:///D:/AntigravityProjects/ShortcutX/app/src/main/java/com/shortcutx/AiConfigStore.java)（`shortcutx_ai_config`），脚本调用 `api.store.get()` **无法读取** API Key。
 - **单一数据源同步**：[JsEditorLanguage.java](file:///D:/AntigravityProjects/ShortcutX/app/src/main/java/com/shortcutx/JsEditorLanguage.java) 的 `buildAiApiDocs()` 直接从补全表生成完整 API 清单注入 AI 提示词。
 - 支持在 **「脚本」** Tab 点 **`✦ AI 生成`** 新建脚本，以及在**编辑页面**点 **`✦ AI`** 直接修改当前脚本（均配备旋转极光光环 + 呼吸星芒动画）。
 
 ### 5. 后台防冻结与免悬浮窗弹窗
 - **临时前台服务保活**：[ScriptRunnerService.java](file:///D:/AntigravityProjects/ShortcutX/app/src/main/java/com/shortcutx/ScriptRunnerService.java) 在执行脚本期间临时 `startForeground()`（`specialUse` + `IMPORTANCE_MIN` 静默通知）并持有 `PARTIAL_WAKE_LOCK`，防止等待 AI 响应或播报 TTS 时被 HyperOS `SmartPower` / Doze 冻结，执行完立即自动退出。
-- **免悬浮窗权限弹窗**：[OverlayDialogActivity.java](file:///D:/AntigravityProjects/ShortcutX/app/src/main/java/com/shortcutx/OverlayDialogActivity.java) 为全屏透明沉浸对话框（带弹性缩放动画），支撑 `api.alert` / `api.confirm` / `api.prompt` / `api.choose`。
+- **免悬浮窗权限声明式弹窗引擎（`api.ui`）**：[OverlayDialogActivity.java](file:///D:/AntigravityProjects/ShortcutX/app/src/main/java/com/shortcutx/OverlayDialogActivity.java) + `com.shortcutx.dialog.*` 提供新一代声明式组件树与会话式弹窗引擎，支持 `center`/`bottom`/`top`/`fullscreen` 形态、多实例弹窗栈叠加、28+ 组件自由混排、原地 `patch`/`render`、多页 `push`/`pop` 以及 `api.ui.alert/confirm/prompt/choose/sheet/pick/multiPick/form/loading/progress/result/text/image/countdown` 快捷方法。
 - **后台启动 Activity 绕过 BAL**：`shareImage` / `shareText` / `openUrl` / `startApp` / `startActivity` 优先通过 `su -c am start` 拉起，退出 App 后也能稳定拉起钱迹等第三方应用。
 
 ### 7. Frida 注入：调用其他 App 的功能（LSPosed 进程内运行时）
@@ -74,8 +74,8 @@
   - **前台快路径**：`FRIDA_CMD` 广播 → 脚本执行 → `FRIDA_REPLY` 广播，每次调用带随机令牌校验；
   - **后台兜底（HyperOS Greezer / Android 14+ 会拦截发往后台应用的广播）**：ShortcutX 通过 Root（`su --mount-master`，绕过应用独立挂载命名空间）写入目标 App 的 `code_cache/shortcutx_frida/cmd.json`，注入脚本每 70ms 轮询并写回 `reply_<id>.json`，同时每 5 秒写 `alive.json` 心跳；
   - 脚本内 `sxExport("名字", fn)` 注册处理函数，`sxNotify()` 弹通知/写日志，`sxLog()` 写日志；早期加载错误写入 `code_cache/shortcutx_frida/bridge.log`。
-- 目标 App 退到后台后只要进程还存活即可继续 `fridaCall`；若 App 被划掉/强杀或息屏深度冻结，请先 `api.startApp(pkg)` 再调用。
-- AI 脚本生成（`AiGenerateActivity` / `buildAiApiDocs()`）**不包含** Frida 相关 API：AI 在 App 内无法获取其他 App 的源码/类结构，`api.frida*` 与 `sxExport/sxNotify/sxLog` 仅在编辑器中保留补全供手动编写。
+- 目标 App 退到后台后只要进程还存活即可继续 `api.frida.call`；若 App 被划掉/强杀或息屏深度冻结，请先 `api.app.start(pkg)` 再调用。
+- AI 脚本生成（`AiGenerateActivity` / `buildAiApiDocs()`）**不包含** Frida 相关 API：AI 在 App 内无法获取其他 App 的源码/类结构，`api.frida.*` 与 `sxExport/sxNotify/sxLog` 仅在编辑器中保留补全供手动编写。
 - 使用前提：在 **LSPosed / Vector 管理器**中把目标 App 勾选进 **ShortcutX 的作用域**（默认作用域仍为 `android`/系统框架，不影响现有快捷键 Hook）；修改脚本后需重启目标 App 生效。
 
 ### 6. Liquid Glass UI & 生态工具
@@ -118,20 +118,25 @@ app/src/main/java/com/shortcutx/
 
 ---
 
-## API 分类概览（120+）
+## 模块化 API 分类概览（150+）
 
-| 分类 | 代表方法 |
+顶层仅保留 5 个最基础原语：`api.log`、`api.toast`、`api.sleep`、`api.sleepUntil`、`api.getScriptId`；其余按领域归属到 13 个模块化子对象：
+
+| 命名空间 | 代表方法 |
 | --- | --- |
-| 反馈与交互 | `toast`, `log`, `notify`, `alert`, `confirm`, `prompt`, `choose`, `sleep`, `vibrate`, `vibratePattern`, `speak`, `playBeep`, `playAudio` |
-| 剪贴板 | `copyText`, `getClipboard`, `setClipboardImage`, `setClipboardHtml` |
-| 屏幕与输入 | `screenshot`, `screenshotRegion`, `screenshotToGallery`, `getImageSize`, `resizeImage`, `cropCenter`, `imageToBase64`, `tap`, `swipe`, `keyEvent`, `inputText`, `shell` |
-| 应用与分享 | `shareImage`, `shareText`, `openUrl`, `startApp`, `startActivity`, `getCurrentAppPackage`, `getForegroundApp`, `copyCurrentActivity`, `launchLastApp`, `pickApp`, `getInstalledApps`, `isAppInstalled`, `getAppName`, `forceStopApp`, `openAppInfo`, `killBackgroundApps`, `openCamera`, `dial`, `openSettings` |
-| 导航与窗口 | `pressHome`, `pressBack`, `openRecents`, `wakeScreen`, `lockScreen`, `expandNotifications`, `expandQuickSettings`, `toggleSplitScreen` |
-| 网络与 AI | `httpGet`, `httpPost`, `openAiChat`, `ping`, `isNetworkAvailable`, `getNetworkType`, `getIpAddress`, `getWifiSsid` |
-| 系统控制 | `setTorch`, `toggleTorch`, `setBrightness`, `getBrightness`, `setVolume`, `getVolume`, `setRingerMode`, `isDeviceMuted`, `mediaPlayPause`, `mediaNext`, `mediaPrev`, `isMediaPlaying`, `setRotationLock`, `setWifi`, `setData`, `setDnd`, `setDarkMode`, `setAirplaneMode`, `setBluetooth`, `setRefreshRate`, `getRefreshRate`, `setScreenTimeout`, `getScreenTimeout` |
-| 设备与传感器 | `getBattery`, `isCharging`, `getScreenSize`, `getOrientation`, `isScreenOn`, `isScreenLocked`, `isHeadsetConnected`, `getBluetoothDevices`, `getLightSensor`, `getFreeStorageMB`, `getMemoryInfo`, `getActiveNotifications`, `cancelAllNotifications` |
-| Frida 注入 | `fridaCheck`, `fridaSetScript`, `fridaGetScript`, `fridaRemoveScript`, `fridaStatus`, `fridaList`, `fridaCall`（注入脚本内：`sxExport`, `sxNotify`, `sxLog`） |
-| 存储、文件与工具 | `getSetting`, `putSetting`, `storeGet`, `storeSet`, `readFile`, `writeFile`, `deleteFile`, `fileExists`, `getFileSize`, `listDir`, `runScript`, `setAlarm`, `startTimer`, `getDateTime`, `timestamp`, `sleepUntil`, `uuid`, `randomInt`, `hash`, `base64Encode/Decode`, `urlEncode/Decode`, `regexMatch/Replace`, `parseUrl`, `jsonPretty`, `reboot`, `softReboot` |
+| `api.ui` | `open`, `show`, `alert`, `confirm`, `prompt`, `choose`, `sheet`, `pick`, `multiPick`, `form`, `pickDate/Time/DateTime`, `pickColor/Slider/Rating`, `loading`, `progress`, `result`, `text`, `image`, `countdown`, `closeAll` |
+| `api.app` | `start`, `startActivity`, `openUrl`, `openSettings`, `openInfo`, `openCamera`, `dial`, `shareText`, `shareImage`, `forceStop`, `killBackground`, `current`, `foreground`, `copyActivity`, `last`, `installed`, `name`, `list`, `pick`, `runScript`, `getPowerPolicy`, `setPowerPolicy`, `isNoRestrict`, `setNoRestrict`, `noRestrictList`, `acquireKeepAlive`, `restoreKeepAlive`, `thaw` |
+| `api.screen` | `capture`, `captureRegion`, `captureToGallery`, `size`, `orientation`, `isOn`, `isLocked`, `wake`, `lock`, `tap`, `swipe`, `key`, `inputText`, `home`, `back`, `recents`, `splitScreen`, `expandNotifications`, `expandQuickSettings`, `imageSize`, `resizeImage`, `cropCenter`, `imageToBase64` |
+| `api.net` | `get`, `post`, `upload`, `ping`, `isAvailable`, `type`, `ip`, `wifiSsid`, `parseUrl` |
+| `api.ai` | `chat` |
+| `api.store` | `get`, `set`, `remove`, `clear`, `keys` |
+| `api.fs` | `read`, `write`, `delete`, `exists`, `size`, `list` |
+| `api.clipboard` | `get`, `set`, `setImage`, `setHtml` |
+| `api.device` | `battery`, `isCharging`, `memory`, `freeStorageMB`, `lightSensor`, `torch`, `toggleTorch`, `brightness`, `setBrightness`, `refreshRate`, `setRefreshRate`, `screenTimeout`, `setScreenTimeout`, `setRotationLock`, `setDarkMode`, `setWifi`, `isWifiOn`, `setData`, `setBluetooth`, `isBluetoothOn`, `bluetoothDevices`, `setAirplaneMode`, `isAirplaneMode`, `setDnd`, `vibrate`, `vibratePattern`, `notify`, `notifications`, `cancelNotifications`, `setAlarm`, `startTimer`, `getSetting`, `putSetting`, `reboot`, `softReboot` |
+| `api.media` | `playPause`, `next`, `prev`, `isPlaying`, `volume`, `setVolume`, `isMuted`, `setRingerMode`, `isHeadsetConnected`, `speak`, `beep`, `playAudio` |
+| `api.shell` | `exec`, `execMaster` |
+| `api.frida` | `check`, `setScript`, `getScript`, `removeScript`, `status`, `list`, `call`（注入脚本内：`sxExport`, `sxNotify`, `sxLog`） |
+| `api.util` | `now`, `dateTime`, `uuid`, `randomInt`, `hash`, `base64Encode/Decode`, `urlEncode/Decode`, `regexMatch/Replace`, `jsonPretty` |
 
 ---
 
@@ -193,10 +198,10 @@ PC 端 Claude Code 技能：`.claude/skills/shortcutx-script/SKILL.md`（自动�
 
 ### 工作流程
 1. 在 **LSPosed** 中把目标 App 加入 **ShortcutX** 的作用域。
-2. 在 ShortcutX 脚本中调用 `api.fridaSetScript(pkg, handlerJs)` 保存注入脚本（存于 ShortcutX 私有存储）。
-3. 启动目标 App（`api.startApp(pkg)` 或手动打开）：`FridaRuntime` 在 `Application.attachBaseContext` 阶段向 ShortcutX 拉取脚本，将内置 `libfrida-gadget.so` 释放到目标 App 的 `code_cache/shortcutx_frida/` 并加载，脚本随即执行。
-4. 在 ShortcutX 脚本中调用 `api.fridaCall(pkg, "处理函数名", JSON.stringify([参数...]), 超时毫秒)`，返回 `{id, ok, result|error}` JSON。
-5. `api.fridaStatus(pkg)` / `api.fridaList()` 可查看运行状态与已注册处理函数；设置页「Frida 注入」卡片可查看/移除已配置的 App。
+2. 在 ShortcutX 脚本中调用 `api.frida.setScript(pkg, handlerJs)` 保存注入脚本（存于 ShortcutX 私有存储）。
+3. 启动目标 App（`api.app.start(pkg)` 或手动打开）：`FridaRuntime` 在 `Application.attachBaseContext` 阶段向 ShortcutX 拉取脚本，将内置 `libfrida-gadget.so` 释放到目标 App 的 `code_cache/shortcutx_frida/` 并加载，脚本随即执行。
+4. 在 ShortcutX 脚本中调用 `api.frida.call(pkg, "处理函数名", [参数...], 超时毫秒)`，直接返回原生 JS 对象 `{id, ok, result|error}`。
+5. `api.frida.status(pkg)` / `api.frida.list()` 可查看运行状态与已注册处理函数；设置页「Frida 注入」卡片可查看/移除已配置的 App。
 
 ### 示例
 ```javascript
@@ -216,33 +221,34 @@ var handler = [
     '});',
     'sxNotify("处理脚本已加载");'
 ].join("\n");
-api.log(api.fridaSetScript(PKG, handler));
+api.log(JSON.stringify(api.frida.setScript(PKG, handler)));
 
 // ② 启动目标 App，等待注入脚本就绪（hello 事件上报 alive=true）
-api.startApp(PKG);
+api.app.start(PKG);
 for (var i = 0; i < 20; i++) {
-    if (api.fridaStatus(PKG).indexOf('"alive":true') >= 0) break;
+    var st = api.frida.status(PKG);
+    if (st && st.alive) break;
     api.sleep(300);
 }
 
-// ③ 调用目标 App 内部方法
-var r = api.fridaCall(PKG, "getToken", "[]", 5000);
-api.log("getToken => " + r);
+// ③ 调用目标 App 内部方法（直接返回原生 JS 对象）
+var r = api.frida.call(PKG, "getToken", [], 5000);
+api.log("getToken => " + JSON.stringify(r));
 ```
 
 ### 注入脚本可用的全局能力
 | 名称 | 说明 |
 | --- | --- |
 | `Java` | `frida-java-bridge 7.1.0`：`Java.use` / `Java.perform` / `Java.registerClass` / `Java.choose` 等（与常规 Frida Java 脚本一致） |
-| `sxExport(name, fn)` | 注册处理函数，参数由 `api.fridaCall(pkg, name, argsJson)` 的 JSON 数组展开传入，返回值需可 `JSON.stringify`（否则回退为 `String(result)`） |
+| `sxExport(name, fn)` | 注册处理函数，参数由 `api.frida.call(pkg, name, args)` 的数组展开传入，返回值需可 `JSON.stringify`（否则回退为 `String(result)`） |
 | `sxNotify(text)` | 在 ShortcutX 中弹出 Toast 并写入运行日志 |
 | `sxLog(text)` | 写入 logcat（tag `ShortcutX-Frida`）与 `bridge.log` |
 | Frida 原生 API | `Interceptor`、`NativeFunction`、`NativePointer`、`Memory`、`Module`、`Process`、`setInterval` 等 |
 
 ### 注意事项 / 已知限制
-- 仅支持 **arm64-v8a** 设备与目标 App 主进程；目标 App 每次启动都会重新释放并加载 Gadget（等待上限 1.8 秒，超时不影响 App 正常启动；后台 `fridaCall` 兜底通道需要 ShortcutX 拥有 Root 权限）。
+- 仅支持 **arm64-v8a** 设备与目标 App 主进程；目标 App 每次启动都会重新释放并加载 Gadget（等待上限 1.8 秒，超时不影响 App 正常启动；后台 `api.frida.call` 兜底通道需要 ShortcutX 拥有 Root 权限）。
 - 注入脚本会在目标 App 的 `Application.onCreate` 之前开始执行；需要 Application 上下文时请按示例通过 `sxExport` 处理函数（启动完成后）再访问。
-- 不会修改目标 App 的 APK 或签名；需要给目标 App 配置脚本（`api.fridaSetScript`）并在 LSPosed / Vector 作用域中勾选它。
-- 目标 App 在后台时：HyperOS Greezer 会拦截发往后台应用的广播，此时自动走 Root 文件信箱通道（延迟约 0.3~0.8 秒）；若目标 App 进程被系统冻结/杀死，需先 `api.startApp(pkg)` 唤到前台。
+- 不会修改目标 App 的 APK 或签名；需要给目标 App 配置脚本（`api.frida.setScript`）并在 LSPosed / Vector 作用域中勾选它。
+- 目标 App 在后台时：HyperOS Greezer 会拦截发往后台应用的广播，此时自动走 Root 文件信箱通道（延迟约 0.3~0.8 秒）；若目标 App 进程被系统冻结，可先调用 `api.app.acquireKeepAlive(pkg)` / `api.app.thaw(pkg)` 临时放开并解冻，若进程已被杀死则需先 `api.app.start(pkg)` 唤起。
 - 若目标 App 有较强的反调试 / Root / Xposed 检测，注入可能被拦截或导致其退出；少数加固 App 可能无法运行脚本。
-- 注入脚本（含 237KB Java 桥）通过广播下发，建议控制在 200KB 以内。
+- 注入脚本（含 Java 桥）通过 `ContentProvider.openFile`（`ParcelFileDescriptor`）以 `content://` URI 流式下发，不受 Binder 512KB 大小限制（HTTP API 单次请求上限 8MB）。
