@@ -299,6 +299,7 @@ public class ScriptApi {
                 n.confirmDisabledReason = o.optString("confirmDisabledReason", "");
                 n.showCancel = !o.has("showCancel") || o.optBoolean("showCancel", true);
                 n.swapButtons = o.optBoolean("swapButtons", false);
+                if (o.has("buttons")) n.buttons = parseButtonSpecs(o.opt("buttons"));
                 n.keepOpen = o.optBoolean("keepOpen", false);
                 if (o.has("cancelOnTouchOutside")) n.cancelOnTouchOutside = o.optBoolean("cancelOnTouchOutside", true);
                 else if (o.has("dismissOnTouchOutside")) n.cancelOnTouchOutside = o.optBoolean("dismissOnTouchOutside", true);
@@ -322,6 +323,11 @@ public class ScriptApi {
                 n.confirmDisabledReason = jsPropString(s, "confirmDisabledReason");
                 n.showCancel = jsPropBool(s, "showCancel", true);
                 n.swapButtons = jsPropBool(s, "swapButtons", false);
+                Object bs = s.get("buttons", s);
+                if (bs != null && bs != org.mozilla.javascript.Scriptable.NOT_FOUND
+                        && bs != org.mozilla.javascript.Context.getUndefinedValue()) {
+                    n.buttons = parseButtonSpecs(bs);
+                }
                 n.keepOpen = jsPropBool(s, "keepOpen", false);
                 n.cancelOnTouchOutside = jsPropBool(s, "cancelOnTouchOutside",
                         jsPropBool(s, "dismissOnTouchOutside", jsPropBool(s, "cancelable", true)));
@@ -699,6 +705,56 @@ public class ScriptApi {
         }
         if (v instanceof Boolean) return (Boolean) v;
         return "true".equalsIgnoreCase(String.valueOf(v));
+    }
+
+    private java.util.List<OverlayDialogActivity.ButtonSpec> parseButtonSpecs(Object raw) {
+        java.util.List<OverlayDialogActivity.ButtonSpec> out = new java.util.ArrayList<>();
+        if (raw == null) return out;
+        try {
+            if (raw instanceof org.json.JSONArray) {
+                org.json.JSONArray arr = (org.json.JSONArray) raw;
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    OverlayDialogActivity.ButtonSpec b = new OverlayDialogActivity.ButtonSpec();
+                    b.text = firstNonEmpty(o.optString("text", ""), o.optString("title", ""), o.optString("label", ""));
+                    b.bg = firstNonEmpty(o.optString("bg", ""), o.optString("bgColor", ""), o.optString("background", ""));
+                    b.textColor = firstNonEmpty(o.optString("textColor", ""), o.optString("fg", ""), "");
+                    if (o.has("bold")) b.bold = o.optBoolean("bold", false);
+                    b.action = o.optString("action", "event");
+                    b.value = o.optString("value", "");
+                    b.disabled = o.optBoolean("disabled", false);
+                    b.disabledReason = o.optString("disabledReason", "");
+                    out.add(b);
+                }
+            } else if (raw instanceof org.mozilla.javascript.NativeArray) {
+                org.mozilla.javascript.NativeArray na = (org.mozilla.javascript.NativeArray) raw;
+                int len = (int) na.getLength();
+                for (int i = 0; i < len; i++) {
+                    Object el = na.get(i, na);
+                    if (el instanceof org.mozilla.javascript.Scriptable) {
+                        org.mozilla.javascript.Scriptable s = (org.mozilla.javascript.Scriptable) el;
+                        OverlayDialogActivity.ButtonSpec b = new OverlayDialogActivity.ButtonSpec();
+                        b.text = firstNonEmpty(jsPropString(s, "text"), jsPropString(s, "title"), jsPropString(s, "label"));
+                        b.bg = firstNonEmpty(jsPropString(s, "bg"), jsPropString(s, "bgColor"), jsPropString(s, "background"));
+                        b.textColor = firstNonEmpty(jsPropString(s, "textColor"), jsPropString(s, "fg"), "");
+                        Object boldVal = s.get("bold", s);
+                        if (boldVal != null && boldVal != org.mozilla.javascript.Scriptable.NOT_FOUND
+                                && boldVal != org.mozilla.javascript.Context.getUndefinedValue()) {
+                            b.bold = jsPropBool(s, "bold", false);
+                        }
+                        String act = jsPropString(s, "action");
+                        b.action = act.isEmpty() ? "event" : act;
+                        b.value = jsPropString(s, "value");
+                        b.disabled = jsPropBool(s, "disabled", false);
+                        b.disabledReason = jsPropString(s, "disabledReason");
+                        out.add(b);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     private String jsPropString(org.mozilla.javascript.Scriptable s, String key) {

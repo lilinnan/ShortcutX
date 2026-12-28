@@ -274,6 +274,17 @@ public class OverlayDialogActivity extends Activity {
             0xFFFA9D3B, 0xFFFACC15, 0xFF64748B, 0xFF191919
     };
 
+    public static final class ButtonSpec {
+        public String text = "";
+        public String bg;
+        public String textColor;
+        public Boolean bold;
+        public String action = "event"; // confirm | cancel | back | close | event
+        public String value = "";
+        public boolean disabled = false;
+        public String disabledReason = "";
+    }
+
     public static final class MenuNode {
         public String type = TYPE_ITEM;
         public String title;
@@ -294,6 +305,7 @@ public class OverlayDialogActivity extends Activity {
         public String confirmDisabledReason;
         public boolean showCancel = true;
         public boolean swapButtons = false;
+        public List<ButtonSpec> buttons;
         public boolean cancelOnTouchOutside = true;
         public boolean keepOpen = false;
         public boolean interceptBack = false;
@@ -1128,6 +1140,90 @@ public class OverlayDialogActivity extends Activity {
         final String cancelLabel = (node != null && !TextUtils.isEmpty(node.cancelText))
                 ? node.cancelText
                 : ("back".equals(cancelAction) ? "返回" : "取消");
+
+        List<ButtonSpec> customBtns = (node != null && node.buttons != null && !node.buttons.isEmpty())
+                ? node.buttons
+                : ((!mTreeStack.isEmpty() && mTreeStack.get(0).meta != null
+                        && mTreeStack.get(0).meta.buttons != null
+                        && !mTreeStack.get(0).meta.buttons.isEmpty()
+                        && (node == null || node == mTreeStack.get(0).meta))
+                    ? mTreeStack.get(0).meta.buttons : null);
+        if (customBtns != null && !customBtns.isEmpty()) {
+            int gap = UiKit.dp(this, 8);
+            for (int i = 0; i < customBtns.size(); i++) {
+                final ButtonSpec bs = customBtns.get(i);
+                final String act = bs.action == null ? "event" : bs.action.trim().toLowerCase(Locale.ROOT);
+                boolean isConfirm = "confirm".equals(act);
+                int defaultBg = isConfirm ? ThemeManager.WECHAT_GREEN : (mLight ? 0x0F000000 : 0x1AFFFFFF);
+                int bgColor = parseColorOr(bs.bg, defaultBg);
+                boolean hasCustomBg = !TextUtils.isEmpty(bs.bg);
+                int defaultFg = (isConfirm || (hasCustomBg && Color.alpha(bgColor) > 160))
+                        ? 0xFFFFFFFF : ThemeManager.textPrimary(mLight);
+                int fgColor = parseColorOr(bs.textColor, defaultFg);
+                boolean isBold = bs.bold != null ? bs.bold : isConfirm;
+
+                TextView btn = new TextView(this);
+                btn.setText(bs.text == null ? "" : bs.text);
+                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, customBtns.size() >= 3 ? 14 : 15);
+                if (isBold) btn.setTypeface(Typeface.DEFAULT_BOLD);
+                btn.setTextColor(fgColor);
+                btn.setGravity(Gravity.CENTER);
+                btn.setMaxLines(1);
+                btn.setEllipsize(TextUtils.TruncateAt.END);
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setCornerRadius(UiKit.dp(this, 12));
+                bg.setColor(bgColor);
+                UiKit.applyPressEffect(btn, bg, mLight, 12);
+                btn.setAlpha(bs.disabled ? 0.42f : 1f);
+                btn.setOnClickListener(v -> {
+                    if (bs.disabled) {
+                        if (!TextUtils.isEmpty(bs.disabledReason)) {
+                            Toast.makeText(this, bs.disabledReason, Toast.LENGTH_SHORT).show();
+                        }
+                        return;
+                    }
+                    hideKeyboard(mActiveTreeInput);
+                    if ("confirm".equals(act)) {
+                        if (onConfirm != null) onConfirm.run();
+                    } else if ("cancel".equals(act)) {
+                        if ("back".equals(cancelAction)) {
+                            popTreeLevel("button");
+                        } else if ("intercept".equals(cancelAction) && mKeepOpen) {
+                            deliverBackEventToJs("button", "cancel");
+                        } else {
+                            finishWithAnimation(-1, null);
+                        }
+                    } else if ("back".equals(act)) {
+                        popTreeLevel("button");
+                    } else if ("close".equals(act)) {
+                        finishWithAnimation(-1, null);
+                    } else {
+                        JSONObject payload = new JSONObject();
+                        try {
+                            payload.put("action", "button");
+                            payload.put("value", bs.value == null || bs.value.isEmpty() ? bs.text : bs.value);
+                            payload.put("title", bs.text == null ? "" : bs.text);
+                            payload.put("type", "button");
+                            payload.put("depth", mTreeStack.size() + (mEditingNode != null ? 1 : 0));
+                            JSONObject vals = new JSONObject();
+                            for (java.util.Map.Entry<String, String> e : mCollectedValues.entrySet()) {
+                                vals.put(e.getKey(), e.getValue());
+                            }
+                            payload.put("values", vals);
+                        } catch (Throwable ignored) {
+                        }
+                        finishWithAnimation(1, payload.toString());
+                    }
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        customBtns.size() == 1 ? ViewGroup.LayoutParams.MATCH_PARENT : 0,
+                        UiKit.dp(this, 44),
+                        customBtns.size() == 1 ? 0f : 1f);
+                if (i < customBtns.size() - 1) lp.setMargins(0, 0, gap, 0);
+                mTreeFooter.addView(btn, lp);
+            }
+            return;
+        }
 
         final boolean showCancel = node == null || node.showCancel;
         final boolean swapButtons = (node != null && node.swapButtons)
@@ -2468,6 +2564,15 @@ public class OverlayDialogActivity extends Activity {
         v.setBackgroundColor(ThemeManager.divider(mLight));
         v.setLayoutParams(new LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT));
         return v;
+    }
+
+    private static int parseColorOr(String hex, int fallback) {
+        if (TextUtils.isEmpty(hex)) return fallback;
+        try {
+            return Color.parseColor(hex.trim());
+        } catch (Throwable t) {
+            return fallback;
+        }
     }
 
     private LinearLayout makePillFooter() {
