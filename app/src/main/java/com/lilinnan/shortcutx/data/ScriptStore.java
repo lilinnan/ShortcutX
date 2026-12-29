@@ -1,6 +1,9 @@
 package com.lilinnan.shortcutx.data;
 
 import com.lilinnan.shortcutx.ScriptApi;
+import com.lilinnan.shortcutx.ScriptDispatchProvider;
+import com.lilinnan.shortcutx.ScriptEngine;
+import com.lilinnan.shortcutx.frida.FridaStore;
 
 import android.content.Context;
 import android.content.Intent;
@@ -355,20 +358,28 @@ public final class ScriptStore {
         if (item == null || item.id == null || item.id.trim().isEmpty()) return;
         ensureSeeded(context);
         writeScriptToDir(context, item, null);
+        ScriptEngine.evictCompiledCache(item.id);
     }
 
     /**
-     * Deletes the script folder (`files/<scriptId>/`) and clears every shortcut binding / rule reference to it.
+     * Deletes the script folder (`files/<scriptId>/`) and clears every shortcut binding / rule
+     * reference, compiled cache entry, and orphan Frida bridge tokens/cache files.
      *
      * @return number of cleared binding references
      */
     public static synchronized int delete(Context context, String id) {
         if (id == null || id.trim().isEmpty()) return 0;
         ensureSeeded(context);
+        ScriptEngine.evictCompiledCache(id);
         clearScriptStorage(context, id);
         File dir = getScriptDir(context, id);
         if (dir != null && dir.exists()) {
             deleteRecursive(dir);
+        }
+        try {
+            FridaStore.pruneOrphanBridgeTokens(context);
+            ScriptDispatchProvider.clearAllScriptCacheFiles(context);
+        } catch (Throwable ignored) {
         }
         setShareEnabled(context, id, false);
         try {
@@ -512,6 +523,14 @@ public final class ScriptStore {
                 o.put("code", s.code);
                 o.put("builtIn", s.builtIn);
                 o.put("sourceUrl", s.sourceUrl == null ? "" : s.sourceUrl);
+                Map<String, String> fridaMap = FridaStore.getAllScriptsForOwner(context, s.id);
+                if (!fridaMap.isEmpty()) {
+                    JSONObject fridaObj = new JSONObject();
+                    for (Map.Entry<String, String> fe : fridaMap.entrySet()) {
+                        fridaObj.put(fe.getKey(), fe.getValue());
+                    }
+                    o.put("fridaScripts", fridaObj);
+                }
                 scriptsArr.put(o);
             }
             root.put("scripts", scriptsArr);
@@ -544,6 +563,20 @@ public final class ScriptStore {
                             o.optString("sourceUrl", "")
                     );
                     upsert(context, item);
+                    JSONObject fridaObj = o.optJSONObject("fridaScripts");
+                    if (fridaObj != null) {
+                        java.util.Iterator<String> fIt = fridaObj.keys();
+                        while (fIt.hasNext()) {
+                            String pkg = fIt.next();
+                            String fCode = fridaObj.optString(pkg, "");
+                            if (!pkg.trim().isEmpty() && !fCode.isEmpty()) {
+                                try {
+                                    FridaStore.setScriptForOwner(context, item.id, pkg, fCode);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    }
                     count++;
                 }
             }

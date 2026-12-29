@@ -18,8 +18,11 @@ import android.os.PowerManager;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -40,12 +43,21 @@ public class ScriptRunnerService extends Service {
     public static final String EXTRA_SHARED_TEXT = "shared_text";
     public static final String EXTRA_SHARED_MIME = "shared_mime";
     public static final String EXTRA_SHARED_FILES = "shared_files";
+    public static final String EXTRA_FRIDA_CALLBACK_TASK_ID = "frida_callback_task_id";
 
     private static final String CHANNEL_ID = "shortcutx_runner";
     private static final int NOTIF_ID = 9001;
     private static final Pattern PKG_PATTERN = Pattern.compile("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)/");
 
-    private final ExecutorService mExecutor = Executors.newCachedThreadPool();
+    private final ExecutorService mExecutor = new ThreadPoolExecutor(
+            2, 16, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(64),
+            r -> {
+                Thread t = new Thread(r, "shortcutx-runner");
+                t.setDaemon(true);
+                return t;
+            }
+    );
     private final AtomicInteger mActiveTasks = new AtomicInteger(0);
     private PowerManager.WakeLock mWakeLock;
 
@@ -66,6 +78,12 @@ public class ScriptRunnerService extends Service {
             return START_NOT_STICKY;
         }
 
+        final String fridaCallbackTaskId = intent.getStringExtra(EXTRA_FRIDA_CALLBACK_TASK_ID);
+        if (fridaCallbackTaskId != null && !fridaCallbackTaskId.isEmpty()) {
+            submitTask(() -> FridaHub.executeCallbackTask(this, fridaCallbackTaskId));
+            return START_NOT_STICKY;
+        }
+
         final String triggerAction = intent.getStringExtra(EXTRA_TRIGGER_ACTION);
         final String requestedId = intent.getStringExtra(EXTRA_REQUESTED_ID);
         final boolean isScreenLocked = intent.getBooleanExtra(EXTRA_SCREEN_LOCKED, false);
@@ -76,26 +94,36 @@ public class ScriptRunnerService extends Service {
         final String[] sharedFiles = sharedFilesList == null ? null
                 : sharedFilesList.toArray(new String[0]);
 
-        mActiveTasks.incrementAndGet();
-        mExecutor.execute(() -> {
-            try {
-                runDispatchTask(
-                        triggerAction == null ? "" : triggerAction,
-                        requestedId == null ? "" : requestedId,
-                        isScreenLocked,
-                        passedFg == null ? "" : passedFg,
-                        sharedText,
-                        sharedMime,
-                        sharedFiles
-                );
-            } finally {
-                if (mActiveTasks.decrementAndGet() <= 0) {
-                    maybeStop();
-                }
-            }
-        });
+        submitTask(() -> runDispatchTask(
+                triggerAction == null ? "" : triggerAction,
+                requestedId == null ? "" : requestedId,
+                isScreenLocked,
+                passedFg == null ? "" : passedFg,
+                sharedText,
+                sharedMime,
+                sharedFiles
+        ));
 
         return START_NOT_STICKY;
+    }
+
+    private void submitTask(final Runnable work) {
+        mActiveTasks.incrementAndGet();
+        try {
+            mExecutor.execute(() -> {
+                try {
+                    work.run();
+                } finally {
+                    if (mActiveTasks.decrementAndGet() <= 0) {
+                        maybeStop();
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ree) {
+            if (mActiveTasks.decrementAndGet() <= 0) {
+                maybeStop();
+            }
+        }
     }
 
     private void runDispatchTask(String triggerAction, String requestedId, boolean isScreenLocked, String passedFg,

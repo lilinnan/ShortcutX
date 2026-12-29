@@ -288,12 +288,14 @@ public final class ApiServer {
                     + "api.* 返回值已是原生 JS 类型（字符串即 string）；不要把字符串再 JSON.stringify（会二次转义）；解析模型返回的 JSON 前先 String(x).trim() 并去掉 ``` 代码块标记。"
                     + "脚本也可被加入系统分享面板（「用 ShortcutX 脚本处理」）：此时 triggerAction 为 share，ctx 提供 sharedText / sharedMime / sharedFiles；开启 1 个直达该脚本，开启多个则弹出仅含已开启脚本的选择列表。");
             o.put("ctx", "ctx 字段：triggerAction（快捷键 action；系统分享面板触发时为 \"share\"）、functionId、isScreenLocked（布尔）、foregroundApp；分享触发时另有 sharedText（分享进来的文本，String）、sharedMime（如 text/plain、image/png）、sharedFiles（分享的图片/文件已复制到 App 缓存的本地绝对路径数组，JS Array<string>）。");
-            o.put("fridaEndpoints", "每个脚本独立隔离的 Frida 扩展 REST API（存储于 files/{id}/frida_{pkg}.js，方法表按脚本隔离无前缀）："
+            o.put("fridaEndpoints", "每个脚本独立隔离的双向 Frida 扩展 REST API（存储于 files/{id}/frida_{pkg}.js，支持正向 RPC、反向回调与免重启热重载）："
                     + "GET /api/scripts/{id}/frida（列表与状态）；"
                     + "GET /api/scripts/{id}/frida/{pkg}（读取代码）；"
-                    + "PUT /api/scripts/{id}/frida/{pkg}（保存代码 {code}）；"
+                    + "PUT /api/scripts/{id}/frida/{pkg}（保存代码 {code, reload?}）；"
                     + "DELETE /api/scripts/{id}/frida/{pkg}（删除扩展及令牌）；"
-                    + "POST /api/scripts/{id}/frida/{pkg}/call（调用 {method, args?, timeoutMs?}）。");
+                    + "POST /api/scripts/{id}/frida/{pkg}/reload（免重启热重载目标 App 内脚本 {timeoutMs?}）；"
+                    + "POST /api/scripts/{id}/frida/{pkg}/call（正向调用目标 App {method, args?, timeoutMs?}）；"
+                    + "POST /api/scripts/{id}/frida/{pkg}/callback（模拟目标 App 反向回调调试 {action, mode?, args?}）。");
             return o;
         }
 
@@ -425,19 +427,36 @@ public final class ApiServer {
                     if (body == null) return error("请求体必须是 JSON 对象");
                     String code = body.has("code") ? body.optString("code", "") : body.optString("script", "");
                     com.lilinnan.shortcutx.frida.FridaStore.setScriptForOwner(mContext, existing.id, pkg, code);
+                    FridaHub.syncEarlyMarkerAsync(mContext, pkg);
                     JSONObject o = ok();
                     o.put("scriptId", existing.id);
                     o.put("pkg", pkg);
                     o.put("saved", true);
-                    o.put("hint", "重启目标 App 后生效");
+                    if (body.optBoolean("reload", false)) {
+                        String reloadResp = FridaHub.reload(mContext, existing.id, pkg, body.optInt("timeoutMs", 5000));
+                        o.put("reload", new JSONObject(reloadResp));
+                    } else {
+                        o.put("hint", "已保存；可调用 POST .../reload 热重载或重启目标 App 生效");
+                    }
                     return o;
                 }
                 if (subAction.isEmpty() && "DELETE".equals(method)) {
                     boolean removed = com.lilinnan.shortcutx.frida.FridaStore.removeScriptForOwner(mContext, existing.id, pkg);
+                    FridaHub.syncEarlyMarkerAsync(mContext, pkg);
                     JSONObject o = ok();
                     o.put("scriptId", existing.id);
                     o.put("pkg", pkg);
                     o.put("removed", removed);
+                    return o;
+                }
+                if ("reload".equals(subAction) && "POST".equals(method)) {
+                    JSONObject body = req.jsonBody();
+                    int timeoutMs = body != null ? body.optInt("timeoutMs", 5000) : 5000;
+                    String rawResp = FridaHub.reload(mContext, existing.id, pkg, timeoutMs);
+                    JSONObject o = ok();
+                    o.put("scriptId", existing.id);
+                    o.put("pkg", pkg);
+                    o.put("response", new JSONObject(rawResp));
                     return o;
                 }
                 if ("call".equals(subAction) && "POST".equals(method)) {
@@ -447,6 +466,20 @@ public final class ApiServer {
                     String argsJson = body.has("args") ? body.opt("args").toString() : "[]";
                     int timeoutMs = body.optInt("timeoutMs", 0);
                     String rawResp = FridaHub.call(mContext, existing.id, pkg, fnName, argsJson, timeoutMs);
+                    JSONObject o = ok();
+                    o.put("scriptId", existing.id);
+                    o.put("pkg", pkg);
+                    o.put("response", new JSONObject(rawResp));
+                    return o;
+                }
+                if ("callback".equals(subAction) && "POST".equals(method)) {
+                    JSONObject body = req.jsonBody();
+                    if (body == null) return error("请求体必须是 JSON 对象");
+                    String cbAction = body.optString("action", "").trim();
+                    if (cbAction.isEmpty()) return error("缺少 action 字段");
+                    String cbMode = body.optString("mode", "call");
+                    String argsJson = body.has("args") ? body.opt("args").toString() : "[]";
+                    String rawResp = FridaHub.simulateCallback(mContext, existing.id, pkg, cbAction, cbMode, argsJson);
                     JSONObject o = ok();
                     o.put("scriptId", existing.id);
                     o.put("pkg", pkg);

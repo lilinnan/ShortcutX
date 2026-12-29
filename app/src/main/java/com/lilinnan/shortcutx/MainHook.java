@@ -192,6 +192,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
         ClassLoader cl = lpparam.classLoader;
         hookFocusedWindowTracker(cl);
+        hookWakePathChecker(cl);
         hookTriggerFunction(cl);
         hookPowerKeyRule(cl);
         hookVolumeDownKeyRule(cl);
@@ -1015,6 +1016,52 @@ public class MainHook implements IXposedHookLoadPackage {
                         if (wakeLock.isHeld()) wakeLock.release();
                     } catch (Throwable ignored) {
                     }
+                }
+            }
+        });
+    }
+
+    // =========================================================================
+    // HyperOS WakePathChecker Allowlist for ShortcutX Bidirectional Frida IPC
+    // =========================================================================
+
+    private void hookWakePathChecker(ClassLoader cl) {
+        Class<?> checker = XposedHelpers.findClassIfExists("com.miui.server.WakePathChecker", cl);
+        if (checker == null) return;
+
+        tryHookAll(checker, "checkBroadcastWakePath", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof android.content.Intent)) {
+                    return;
+                }
+                android.content.Intent intent = (android.content.Intent) param.args[0];
+                String action = intent.getAction();
+                if (action == null || !action.startsWith("com.lilinnan.shortcutx.action.FRIDA_")) {
+                    return;
+                }
+                String pkg = intent.getPackage();
+                if (pkg == null && intent.getComponent() != null) {
+                    pkg = intent.getComponent().getPackageName();
+                }
+                if ("com.lilinnan.shortcutx".equals(pkg)) {
+                    param.setResult(Boolean.TRUE);
+                }
+            }
+        });
+
+        tryHookAll(checker, "isAllowedByWakePathRule", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                // Signature: (String action, String className, String caller, String callee, ...)
+                if (param.args == null || param.args.length < 4) return;
+                if (!"com.lilinnan.shortcutx".equals(param.args[3])) return;
+                String action = param.args[0] instanceof String ? (String) param.args[0] : "";
+                String className = param.args[1] instanceof String ? (String) param.args[1] : "";
+                if (action.startsWith("com.lilinnan.shortcutx.action.FRIDA_")
+                        || "com.lilinnan.shortcutx.FridaScriptReceiver".equals(className)
+                        || "com.lilinnan.shortcutx.ScriptDispatchProvider".equals(className)) {
+                    param.setResult(Boolean.TRUE);
                 }
             }
         });

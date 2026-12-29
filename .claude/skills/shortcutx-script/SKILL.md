@@ -1,6 +1,6 @@
 ---
 name: shortcutx-script
-description: 在电脑端为 ShortcutX（Android / HyperOS 的 Xposed 快捷键自动化模块）生成、部署、调试 Rhino JavaScript 脚本。当用户要求编写 ShortcutX 脚本、给物理按键/手势绑定自定义功能、用脚本控制手机（截屏、通知、剪贴板、发钱迹、HTTP、系统设置、打开 App 等），或需要通过 ShortcutX 本机 HTTP API 创建/运行/调试脚本时使用。
+description: 在电脑端为 ShortcutX（Android / HyperOS 的 Xposed 快捷键自动化模块）生成、部署、调试 Rhino JavaScript 脚本及配套的 Frida 双向注入扩展脚本。当用户要求编写 ShortcutX 脚本、给物理按键/手势绑定自定义功能、用脚本控制手机（截屏、通知、剪贴板、发钱迹、HTTP、系统设置、打开 App、Frida 双向 Hook/回调等），或需要通过 ShortcutX 本机 HTTP API 创建/运行/调试脚本时使用。
 ---
 
 # ShortcutX 脚本生成（PC 端）
@@ -8,6 +8,8 @@ description: 在电脑端为 ShortcutX（Android / HyperOS 的 Xposed 快捷键�
 ShortcutX 的脚本是运行在 **Mozilla Rhino 1.7.15（VERSION_ES6 解释模式）** 里的 JavaScript，
 通过全局对象 `api`（5 个顶层基础方法 + 13 个模块化命名空间：`api.ui` / `api.app` / `api.screen` / `api.net` / `api.ai` / `api.store` / `api.fs` / `api.clipboard` / `api.device` / `api.media` / `api.shell` / `api.frida` / `api.util`）调用 150+ 个宿主能力。手机端的 ShortcutX 暴露了本机 HTTP JSON API
 （`127.0.0.1:18765`），可以用 `adb forward` 映射到电脑上直接创建、运行、调试脚本。
+
+> 若当前任务涉及 **Frida 注入脚本（`frida_<pkg>.js`）、目标 App 反向回调 ShortcutX、抗混淆类探测、或 Android 17 / HyperOS 冻结排障**，请务必先阅读同目录下的专题指南：[references/frida-scripting.md](references/frida-scripting.md)。
 
 ## 第 1 步：连通手机上的 ShortcutX API
 
@@ -20,13 +22,13 @@ curl -s http://127.0.0.1:18765/api/ping
 
 如果连不上，按顺序尝试：
 1. `adb devices` 确认设备在线且已授权 USB 调试。
-2. 拉起 App（会自动启动 API 服务）：`adb shell am start -n com.shortcutx/.MainActivity`，等 2 秒重试。
+2. 拉起 App（会自动启动 API 服务）：`adb shell am start -n com.lilinnan.shortcutx/.MainActivity`，等 2 秒重试。
 3. 仍失败：请用户在手机 ShortcutX 的「设置 → 本机 API」确认状态为已开启、令牌为空或告诉令牌。
-   - 调试包可直接读取令牌：`adb shell run-as com.shortcutx cat shared_prefs/shortcutx_api.xml`
+   - 调试包可直接读取令牌：`adb shell run-as com.lilinnan.shortcutx cat shared_prefs/shortcutx_api.xml`
 4. 设置了令牌时，所有请求加 `-H "X-ShortcutX-Token: <token>"`（或 URL 加 `?token=<token>`）。
 
 > adb 不在 PATH 时，可让用户提供 adb.exe 的完整路径（常见于 Android SDK 的 `platform-tools/adb.exe`）。
-> 在 Windows Git Bash 下，中文/引号较多的 JSON 请先写入临时文件再 `curl --data-binary @file.json`。
+> 在 Windows Git Bash / PowerShell 下，中文/引号较多的 JSON 请先写入 UTF-8（无 BOM）临时文件再 `curl --data-binary @file.json`，或直接用 `Invoke-RestMethod` / Python 发送。
 
 ## 第 2 步：拉取权威 API 文档
 
@@ -35,9 +37,8 @@ curl -s http://127.0.0.1:18765/api/docs > docs.json
 python -c "import json;print(json.load(open('docs.json',encoding='utf-8'))['docs'])"
 ```
 
-- **只能使用 `/api/docs` 里列出的 `api.<module>.*` 方法**（旧版扁平顶层方法如 `api.screenshot` / `api.httpGet` / `api.storeGet` 已全部移除），签名、参数顺序、返回值以文档为准。
-- 默认 `/api/docs` 是给 AI 的精简文档（**不包含 Frida 注入** `api.frida.*` / `sxExport` 等，
-  App 内无法获取其他 App 的源码，不要生成 Frida 注入脚本）。只有用户明确要求且手动编写时才考虑 `?full=1`。
+- **只能使用 `/api/docs` 里列出的 `api.<module>.*` 方法**（旧版扁平顶层方法如 `api.screenshot` / `api.httpGet` / `api.storeGet` / `sxExport` 已全部移除，不做兼容），签名、参数顺序、返回值以文档为准。
+- 默认 `/api/docs` 是给普通脚本的精简文档（不含 Frida 注入）。当用户明确要求编写/调试 Frida 扩展脚本时，拉取完整文档：`http://127.0.0.1:18765/api/docs?full=1`，并阅读 [references/frida-scripting.md](references/frida-scripting.md)。
 - 需要示例可看模板：`curl -s http://127.0.0.1:18765/api/templates`
 
 ## 第 3 步：按规范编写脚本
@@ -61,8 +62,12 @@ function main(ctx) {
 - 顶部注释 `// @name 简短中文名` 和 `// @description 一句话说明`（App 列表和备份会用到）。
 - 必须定义入口函数 `function main(ctx) { ... }`；没有 `main` 会报错。已移除 `init(ctx)`。
 - 可选设置函数 `function settings(ctx) { ... }`：用户可在脚本列表或编辑器 `···` 菜单点击 **「脚本设置」** 运行，搭配 `api.ui.form` / `api.ui.open` 管理当前脚本自己的配置。
-- **脚本独立目录与持久化空间**：每个脚本独立存储于 `/data/data/com.shortcutx/files/<scriptId>/`（包含 `script.js`、`meta.json`、`prefs.xml`、`internal.xml`、`frida_<pkg>.js`）。`api.store.get / set / remove / clear / keys` 自动隔离在专属 `prefs.xml` 内（`api.store.keys()` 直接返回原生 JS 字符串数组），`internal.xml` 仅框架内部使用（脚本不可访问）；删除脚本时自动删除整个目录。
-- **Frida 扩展脚本按脚本隔离**：每个脚本可通过菜单「Frida 扩展脚本」或 HTTP REST API（`GET/PUT/DELETE /api/scripts/{id}/frida/{pkg}`、`POST /api/scripts/{id}/frida/{pkg}/call`）为多个目标 App 分别维护 `frida_<pkg>.js`。目标 App 内通过独立方法表 `__sx_tables[scriptId][method]` 完全隔离，无方法名前缀，同名函数互不覆盖。
+- **脚本独立目录与持久化空间**：每个脚本独立存储于 `/data/data/com.lilinnan.shortcutx/files/<scriptId>/`（包含 `script.js`、`meta.json`、`prefs.xml`、`internal.xml`、`frida_<pkg>.js`）。`api.store.get / set / remove / clear / keys` 自动隔离在专属 `prefs.xml` 内（`api.store.keys()` 直接返回原生 JS 字符串数组），`internal.xml` 仅框架内部使用（脚本不可访问）；删除脚本时自动删除整个目录。
+- **Frida 双向扩展按脚本隔离**（详见 [references/frida-scripting.md](references/frida-scripting.md)）：
+  - 每个脚本可通过菜单「Frida 扩展脚本」或 HTTP REST API（`GET/PUT/DELETE /api/scripts/{id}/frida/{pkg}`、`POST /api/scripts/{id}/frida/{pkg}/reload`、`POST /api/scripts/{id}/frida/{pkg}/call`、`POST /api/scripts/{id}/frida/{pkg}/callback`）为多个目标 App 分别维护 `frida_<pkg>.js`；修改后可直接调 `api.frida.reload(pkg)` 或 `POST .../reload` 免重启热重载。
+  - 目标 App 内通过私有闭包封装的冻结命名空间 `sx.*`（`sx.export` / `sx.onUnload` / `sx.emit` / `sx.call` / `sx.callSync` / `sx.store.{get,set,remove,clear,keys,all}` / `sx.log` / `sx.notify` / `sx.pkg` / `sx.process` / `sx.owner`）双向通信；进程内使用 Unix Domain Socket 门铃（`ipc.sock`）事件驱动唤醒，并兼容多用户 / HyperOS 应用双开。
+  - 宿主侧通过顶层 `api.frida.on(action, fn)`（精确匹配收 `...args`）、`api.frida.on("*", fn)`（通配收单个事件对象 `ev`）或兜底 `function onFrida(ctx)` 接收目标 App 主动反向回调（复用编译缓存，ShortcutX 被杀也能自动拉起），或用 `api.frida.subscribe(pkg, action?)` / `api.frida.waitEvent(pkg, action?, timeoutMs?)` 在运行中等待事件。
+  - 顶部前 25 行注释支持指令：`// @early`（启动早期同步注入，默认非阻塞延迟到首帧 Idle）与 `// @process :tools` / `// @process *`（多进程 App 隔离注入指定子进程）。
 - **分享入口**：用户可在脚本列表或编辑器 `···` 菜单点「设为分享入口」。在系统分享面板点击「用 ShortcutX 脚本处理」时，仅开启 1 个脚本会直接运行，开启多个则弹出只包含已开启脚本的选择列表（支持 Direct Share 的原生面板也会同步显示）。
 - `ctx` 字段：`triggerAction`（触发的快捷键 action；从系统分享面板触发时为 `"share"`）、`functionId`、`isScreenLocked`（布尔）、`foregroundApp`（触发时前台信息字符串）、`sharedText`（分享文本）、`sharedMime`（分享 MIME）、`sharedFiles`（分享文件/图片的本地路径数组）。用户可在任意 App 点「分享」选择「用 ShortcutX 脚本处理」来执行脚本并拿到分享内容。
 - **新一代声明式弹窗引擎 `api.ui`（免悬浮窗权限、支持多实例叠加、直接返回原生 JS 对象，无需 `JSON.parse`，脚本退出自动清理残留弹窗）**：
@@ -114,11 +119,12 @@ function main(ctx) {
     - `api.app.getPowerPolicy(pkg)` → 原生 JS 对象 `{ packageName, policy, delayMin, noRestrict, milletNoRestrict, standbyBucket, standbyBucketName, deviceIdleWhitelist, frozen, appOps }`
     - `api.app.setPowerPolicy(pkg, policy, delayMin?)` → `boolean`（四档：`noRestrict` / `miuiAuto` / `restrictBg` / `noBg`，同步写入 PowerKeeper + `MILLET_NO_RESTRICT_APP`）
     - `api.app.isNoRestrict(pkg)` / `api.app.setNoRestrict(pkg, true|false)` / `api.app.noRestrictList()`
-    - `var snap = api.app.acquireKeepAlive(pkg)` + `api.app.restoreKeepAlive(snap)`（推荐 `try ... finally` 包裹：临时全链路放开并立即解冻，结束时按原快照精确还原；脚本异常退出框架亦会自动兜底恢复）
+    - `var snap = api.app.acquireKeepAlive(pkg)` + `api.app.restoreKeepAlive(snap)`（推荐 `try ... finally` 包裹：临时全链路放开并立即解冻，结束时按原快照精确还原；脚本异常退出框架亦会自动兜底恢复；调用 `api.frida.call` 前强烈推荐包裹使用）
     - `api.app.thaw(pkg)` → 立即解冻进程（Greezer + cgroup v2）
-- **Rhino ES6 限制**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
+- **Rhino ES6 限制（仅针对 `script.js` 宿主脚本）**：可用 `var/let/const`、箭头函数、模板字符串、`JSON`、`Map/Set`、`for...of`；
   **禁止** `async/await`、可选链 `?.`、空值合并 `??`、`console.log`、`setTimeout`、`Promise`、ES2020+ 新语法。
   等待用 `api.sleep(毫秒)`；写日志用 `api.log()`。
+  > 区分：`frida_<pkg>.js` 运行在目标 App 的 Frida Gadget（QuickJS/V8）里，支持 `Promise`、`setTimeout`、Frida `Java.perform`/`NativeFunction`，但不提供宿主 `api.*`。
 - 脚本是同步顺序执行的；网络请求用 `api.net.get/post/upload`（同步阻塞）。
 - `api.*` 返回值已是原生 JS 类型（结构化返回值直接为 JS 对象/数组，字符串就是 `string`，可直接 `trim/replace/JSON.parse`）；**不要把字符串再 `JSON.stringify`**（会变成外层带引号、内部 `\"` 转义的字符串字面量）；解析大模型/接口返回的 JSON 文本前先 `String(x).trim()` 并去掉 ``` 代码块标记；`typeof x === "object"` 兜底只应用于真正的 JS 对象，不要对字符串返回值做 `JSON.stringify`。
 - 不要凭空编造 `api.*` 方法——拿不准就重新查 `/api/docs`。
@@ -139,6 +145,10 @@ function main(ctx) {
 | DELETE | `/api/scripts/{id}` | 删除脚本 |
 | POST | `/api/scripts/{id}/run` | 运行已保存脚本：`{triggerAction?, foregroundApp?, isScreenLocked?}` |
 | POST | `/api/run` | 试运行临时脚本（不保存）：`{code, triggerAction?, foregroundApp?, isScreenLocked?}` |
+| GET/PUT/DELETE | `/api/scripts/{id}/frida/{pkg}` | 读取 / 写入（`{code, reload?}`）/ 删除该脚本针对某目标 App 的 Frida 注入脚本 |
+| POST | `/api/scripts/{id}/frida/{pkg}/reload` | 免重启热重载目标 App 内已保存的 Frida 扩展脚本：`{timeoutMs?}` |
+| POST | `/api/scripts/{id}/frida/{pkg}/call` | 正向调用目标 App 导出的 `sx.export` 方法：`{method, args?, timeoutMs?}` |
+| POST | `/api/scripts/{id}/frida/{pkg}/callback` | 模拟目标 App 触发宿主侧反向回调（本地联调 `api.frida.on`/`onFrida`）：`{action, args?, mode?}` |
 | GET | `/api/logs?limit=50&scriptId=&level=` | 最近运行日志（兼容 `logs: string[]`，新增结构化 `items: [{time,scriptId,level,message,raw}]`，支持按 `scriptId`/`level` 过滤） |
 | DELETE | `/api/logs` | 清空日志 |
 

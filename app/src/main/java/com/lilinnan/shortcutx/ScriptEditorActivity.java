@@ -85,11 +85,11 @@ public class ScriptEditorActivity extends BaseActivity {
         ScriptItem existing = (mFridaPkg == null && incomingId != null)
                 ? ScriptStore.findById(this, incomingId) : null;
         if (mFridaPkg != null) {
-            mScriptId = mFridaOwnerScriptId != null ? mFridaOwnerScriptId : ("frida_" + mFridaPkg);
+            mScriptId = mFridaOwnerScriptId != null ? mFridaOwnerScriptId : "";
             mIsBuiltIn = false;
             String cur = mFridaOwnerScriptId != null
                     ? com.lilinnan.shortcutx.frida.FridaStore.getScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg)
-                    : com.lilinnan.shortcutx.frida.FridaStore.getScript(this, mFridaPkg);
+                    : null;
             mIsNew = cur == null;
         } else if (existing != null) {
             mScriptId = existing.id;
@@ -124,16 +124,17 @@ public class ScriptEditorActivity extends BaseActivity {
         if (mFridaPkg != null) {
             String fridaCode = mFridaOwnerScriptId != null
                     ? com.lilinnan.shortcutx.frida.FridaStore.getScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg)
-                    : com.lilinnan.shortcutx.frida.FridaStore.getScript(this, mFridaPkg);
+                    : null;
             if (fridaCode != null) {
                 initialCode = fridaCode;
             } else {
                 initialCode = "// Frida 扩展脚本 · 目标应用: " + mFridaPkg + "\n"
-                        + "// 仅对当前所属脚本生效，sxExport 导出的名称会自动隔离\n"
-                        + "// 所属脚本内直接调用: api.frida.call(\"" + mFridaPkg + "\", \"ping\")\n"
+                        + "// 正向调用（ShortcutX -> 目标 App）：api.frida.call(\"" + mFridaPkg + "\", \"ping\")\n"
+                        + "// 反向回调（目标 App -> ShortcutX）：sx.emit(\"事件名\", 数据) / sx.call(\"方法名\", [参数], 15000)\n"
+                        + "// 所属脚本内用 api.frida.on(\"方法名\", fn) 或 function onFrida(ctx) 接收\n"
                         + "\n"
-                        + "sxExport(\"ping\", function () {\n"
-                        + "    return \"pong\";\n"
+                        + "sx.export(\"ping\", function () {\n"
+                        + "    return { pong: true, pkg: sx.pkg };\n"
                         + "});\n";
             }
         } else if (existing != null) {
@@ -279,8 +280,18 @@ public class ScriptEditorActivity extends BaseActivity {
                 mConsolePanel.setVisibility(View.VISIBLE);
                 mConsoleHeader.setText("Frida 状态 · " + mFridaPkg);
                 mConsoleHeader.setTextColor(ThemeManager.accent(mLight));
-                mConsoleBody.setText(new ScriptApi(this).frida.statusJson(mFridaPkg));
-                mConsoleBody.setTextColor(ThemeManager.textPrimary(mLight));
+                mConsoleBody.setText("正在查询注入状态...");
+                mConsoleBody.setTextColor(ThemeManager.textMuted(mLight));
+                final String pkg = mFridaPkg;
+                final String ownerId = mFridaOwnerScriptId;
+                new Thread(() -> {
+                    final String status = FridaHub.statusJson(this, ownerId, pkg);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        mConsoleBody.setText(status);
+                        mConsoleBody.setTextColor(ThemeManager.textPrimary(mLight));
+                    });
+                }, "frida-status-check").start();
             } else {
                 runWithConsole();
             }
@@ -305,8 +316,6 @@ public class ScriptEditorActivity extends BaseActivity {
                     GlassDialog.showConfirm(this, "移除扩展脚本", "确定移除 " + mFridaPkg + " 的 Frida 扩展脚本？", "移除", true, () -> {
                         if (mFridaOwnerScriptId != null) {
                             com.lilinnan.shortcutx.frida.FridaStore.removeScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg);
-                        } else {
-                            com.lilinnan.shortcutx.frida.FridaStore.removeScript(this, mFridaPkg);
                         }
                         Toast.makeText(this, "已移除", Toast.LENGTH_SHORT).show();
                         finish();
@@ -490,11 +499,11 @@ public class ScriptEditorActivity extends BaseActivity {
         String code = mEditor.getText().toString();
         if (mFridaPkg != null) {
             try {
-                if (mFridaOwnerScriptId != null) {
-                    com.lilinnan.shortcutx.frida.FridaStore.setScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg, code);
-                } else {
-                    com.lilinnan.shortcutx.frida.FridaStore.setScript(this, mFridaPkg, code);
+                if (mFridaOwnerScriptId == null) {
+                    Toast.makeText(this, "缺少所属脚本 ID，无法保存", Toast.LENGTH_LONG).show();
+                    return;
                 }
+                com.lilinnan.shortcutx.frida.FridaStore.setScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg, code);
                 if (showToast) {
                     Toast.makeText(this, "已保存（重启目标 App 生效）", Toast.LENGTH_SHORT).show();
                 }

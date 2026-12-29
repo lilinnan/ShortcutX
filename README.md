@@ -68,24 +68,27 @@
 - **免悬浮窗权限声明式弹窗引擎（`api.ui`）**：`OverlayDialogActivity.java` + `com.lilinnan.shortcutx.dialog.*` 提供新一代声明式组件树与会话式弹窗引擎，支持 `center`/`bottom`/`top`/`fullscreen` 形态、多实例弹窗栈叠加、28+ 组件自由混排、原地 `patch`/`render`、多页 `push`/`pop` 以及 `api.ui.alert/confirm/prompt/choose/sheet/pick/multiPick/form/loading/progress/result/text/image/countdown` 快捷方法。
 - **后台启动 Activity 绕过 BAL**：`shareImage` / `shareText` / `openUrl` / `startApp` / `startActivity` 优先通过 `su -c am start` 拉起，退出 App 后也能稳定拉起钱迹等第三方应用。
 
-### 7. Frida 注入：调用其他 App 的功能（LSPosed 进程内运行时）
-- 思路参考 [com.fuck.iab (FKIAB)](https://github.com/Xposed-Modules-Repo/com.fuck.iab)：**不重打包、不卸载目标 App**，由 LSPosed 作用域把 ShortcutX 的代码加载进目标 App 进程，再把内置的 `libfrida-gadget.so`（Frida 17.32.3，arm64）解压到目标 App 私有 `code_cache/shortcutx_frida/` 并 `System.load()`。
-- Frida 17 起不再内置 Java 桥，项目已内联编译好的 `frida-java-bridge 7.1.0`（`assets/frida_java_bridge.js`），注入脚本中可直接 `Java.use(...)` / `Interceptor` / `NativeFunction`。
-- 目标 App 启动时通过显式广播 `FRIDA_NEED_SCRIPT` → ShortcutX `FridaScriptReceiver` 获取该包的注入脚本；
-- 通信链路全程使用显式广播 + 文件信箱双通道（目标 App **无需 INTERNET 权限**）：
-  - **前台快路径**：`FRIDA_CMD` 广播 → 脚本执行 → `FRIDA_REPLY` 广播，每次调用带随机令牌校验；
-  - **后台兜底（HyperOS Greezer / Android 14+ 会拦截发往后台应用的广播）**：ShortcutX 通过 Root（`su --mount-master`，绕过应用独立挂载命名空间）写入目标 App 的 `code_cache/shortcutx_frida/cmd.json`，注入脚本每 70ms 轮询并写回 `reply_<id>.json`，同时每 5 秒写 `alive.json` 心跳；
-  - 脚本内 `sxExport("名字", fn)` 注册处理函数，`sxNotify()` 弹通知/写日志，`sxLog()` 写日志；早期加载错误写入 `code_cache/shortcutx_frida/bridge.log`。
-- 目标 App 退到后台后只要进程还存活即可继续 `api.frida.call`；若 App 被划掉/强杀或息屏深度冻结，请先 `api.app.start(pkg)` 再调用。
-- AI 脚本生成（`AiGenerateActivity` / `buildAiApiDocs()`）**不包含** Frida 相关 API：AI 在 App 内无法获取其他 App 的源码/类结构，`api.frida.*` 与 `sxExport/sxNotify/sxLog` 仅在编辑器中保留补全供手动编写。
-- 使用前提：在 **LSPosed / Vector 管理器**中把目标 App 勾选进 **ShortcutX 的作用域**（默认作用域仍为 `android`/系统框架，不影响现有快捷键 Hook）；修改脚本后需重启目标 App 生效。
-
 ### 6. 克制磨砂玻璃 UI（Liquid Glass）& 导航体验
 - 基于 **Jetpack Compose + `io.github.kyant0:backdrop` + `capsule`** 的悬浮实时模糊底栏与顶栏，结合 `AuroraBackgroundView` 呈现沉稳克制的**浅色雪白 / 深色黑曜石**双主题质感。
 - **16 套自适应主题色**：在「设置 → 主题色」提供 16 套浅/深色自适应配色（翡翠绿、森林绿、薄荷青、青碧、湖蓝、天青蓝、克莱因蓝、靛青、鸢尾紫、薰衣草、绯红、珊瑚红、琥珀橙、暖金、陶土棕、石墨灰），切换即时生效且全 App（含底部 Tab、开关、滑块、按钮与 `api.ui` 弹窗）统一联动。
 - **Fragment + ViewPager2 流畅导航**：四个主页面各自独立持有滚动容器，支持跟手横滑切换与统一的跨页方向滑入动画，并自动保持页面状态（`singleTop` + `onSaveInstanceState`）。
 - **统一架构与独立设置页**：全屏页面统一继承 `BaseActivity`（集中管理 edge-to-edge、`WindowInsets.ime` 键盘顶起与主题同步）；「主题色」、「AI 模型」、「本机 API」、「备份与恢复」均拥有独立的二级设置页面。
-- 支持 **URL / GitHub / Gist 导入与一键更新**、**导出 `.js`**、**整套 JSON 备份/恢复**、**内置模板**、**搜索过滤**、**反向绑定显示**及**环境状态检测**。
+- 支持 **URL / GitHub / Gist 导入与一键更新**、**导出 `.js`**、**整套 JSON 备份/恢复（含各脚本的 `frida_<pkg>.js`）**、**内置模板**、**搜索过滤**、**反向绑定显示**及**环境状态检测**。
+
+### 7. Frida 双向注入、事件驱动 IPC 与免重启热重载（LSPosed 进程内运行时）
+- 思路参考 [com.fuck.iab (FKIAB)](https://github.com/Xposed-Modules-Repo/com.fuck.iab)：**不重打包、不卸载目标 App**，由 LSPosed 作用域把 ShortcutX 的 `FridaRuntime` 加载进目标 App 进程，再把内置的 `libfrida-gadget.so`（Frida 17.32.3，arm64，带 `size:crc32` 校验）解压到目标 App 真实私有目录 `<filesDir>/shortcutx/`（完整兼容多用户与 HyperOS 应用双开 `user 999`）并 `System.load()`。
+- 内联编译好的 `frida-java-bridge 7.1.0`（`assets/frida_java_bridge.js`，已修补 Android 17 反射兼容问题），注入脚本中可直接 `Java.use(...)` / `Java.vm.getEnv()` / `Interceptor` / `NativeFunction`。
+- **安全边界与闭包隔离**：
+  - 桥接内核整体封装在私有外层闭包内，不向 `globalThis` 暴露 `__SX_CONFIG`、Token、方法表或 POSIX 工具；
+  - 目标 App 启动通过显式广播 `FRIDA_NEED_SCRIPT` 发起握手（兼容 Android 11+ 包可见性限制），ShortcutX 仅向目标包名下发附带 `FLAG_GRANT_READ_URI_PERMISSION` 的**一次性、32 位随机 nonce、appId 绑定** `content://` URI，`ScriptDispatchProvider.openFile` 校验 Binder 调用方 `appId` 后打开 fd 并立即 `delete()`，磁盘零明文残留；
+  - 反向回调采用 `bridgeToken` + `ownerToken` 双层鉴权，仅派发给显式注册的 `api.frida.on` / `onFrida`（不开放隐式 `main` 调用），并内置 `sx.callSync` / `api.frida.call` 跨进程同步重入死锁拦截。
+- **低功耗事件驱动双向通信**：
+  - **ShortcutX → 目标 App（正向 RPC）**：`FRIDA_CMD` 由 `FridaRuntime` 专用后台 `HandlerThread` 接收并原子落盘到 `inbox/cmd_<id>.json`，随后敲响进程内 Unix Domain Socket 门铃（`ipc.sock`）以 `<1ms` 唤醒 Frida JS（淘汰 35ms 高频轮询，稳态仅 1500ms 低频兜底）；受理即回轻量 `ack`，避免长耗时方法触发 `su` 轮询风暴；返回值 >180KB 时走 `outbox` 文件 + `replyFile` 指针单次读取。
+  - **目标 App → ShortcutX（反向回调 / RPC）**：`sx.emit` / `sx.call` / `sx.callSync` 通过清单级 `FRIDA_CALLBACK` 广播直达 ShortcutX（被杀也能自动拉起），复用编译后的 Rhino 字节码缓存在有界线程池上并发执行；支持非破坏式 `api.frida.waitEvent` 与消除先发后等竞态的预订阅 `api.frida.subscribe`。
+  - **免重启热重载与多进程**：支持 `api.frida.reload(pkg)` / `POST .../reload` 免重启热重载（重载前自动执行 `sx.onUnload` 清理钩子）；支持顶部 `// @early`（启动早期同步注入）与 `// @process`（多进程 App 指定子进程隔离注入）。
+  - 注入脚本内通过冻结的隔离 `sx` 对象交互：`sx.export`、`sx.onUnload`、`sx.emit`、`sx.call`、`sx.callSync`、`sx.store`、`sx.notify`、`sx.log`、`sx.pkg`、`sx.process`、`sx.owner`。
+- AI 脚本生成（`AiGenerateActivity` / `buildAiApiDocs()`）**不包含** Frida 相关 API：`api.frida.*` 与 `sx.*` 仅在编辑器补全和 `/api/docs?full=1` 中提供。
+- 使用前提：在 **LSPosed / Vector 管理器**中把目标 App 勾选进 **ShortcutX 的作用域**（默认作用域仍为 `android`/系统框架，不影响现有快捷键 Hook）。
 
 ---
 
@@ -145,7 +148,7 @@ app/src/main/java/com/lilinnan/shortcutx/
 | `api.device` | `battery`, `isCharging`, `memory`, `freeStorageMB`, `lightSensor`, `torch`, `toggleTorch`, `brightness`, `setBrightness`, `refreshRate`, `setRefreshRate`, `screenTimeout`, `setScreenTimeout`, `setRotationLock`, `setDarkMode`, `setWifi`, `isWifiOn`, `setData`, `setBluetooth`, `isBluetoothOn`, `bluetoothDevices`, `setAirplaneMode`, `isAirplaneMode`, `setDnd`, `vibrate`, `vibratePattern`, `notify`, `notifications`, `cancelNotifications`, `setAlarm`, `startTimer`, `getSetting`, `putSetting`, `reboot`, `softReboot` |
 | `api.media` | `playPause`, `next`, `prev`, `isPlaying`, `volume`, `setVolume`, `isMuted`, `setRingerMode`, `isHeadsetConnected`, `speak`, `beep`, `playAudio` |
 | `api.shell` | `exec`, `execMaster` |
-| `api.frida` | `check`, `setScript`, `getScript`, `removeScript`, `status`, `list`, `call`（注入脚本内：`sxExport`, `sxNotify`, `sxLog`） |
+| `api.frida` | `check`, `setScript`, `getScript`, `removeScript`, `status`, `list`, `reload`, `call`, `on`, `subscribe`, `waitEvent`（注入脚本内：`sx.export`, `sx.onUnload`, `sx.emit`, `sx.call`, `sx.callSync`, `sx.store.*`, `sx.notify`, `sx.log`, `sx.pkg`, `sx.process`, `sx.owner`） |
 | `api.util` | `now`, `dateTime`, `uuid`, `randomInt`, `hash`, `base64Encode/Decode`, `urlEncode/Decode`, `regexMatch/Replace`, `jsonPretty` |
 
 ---
@@ -195,6 +198,10 @@ curl -s http://127.0.0.1:18765/api/ping
 | GET / POST | `/api/scripts` | 列出 / 新建脚本 `{name?, description?, code, id?}` |
 | GET / PUT / DELETE | `/api/scripts/{id}` | 读取 / 更新 / 删除脚本 |
 | POST | `/api/scripts/{id}/run` | 运行已保存脚本并返回 `{ok, elapsedMs, output, error, errorLine}` |
+| GET / PUT / DELETE | `/api/scripts/{id}/frida/{pkg}` | 读取 / 保存（`{code, reload?}`）/ 删除 Frida 扩展脚本 |
+| POST | `/api/scripts/{id}/frida/{pkg}/reload` | 免重启热重载目标 App 内 Frida 扩展脚本 `{timeoutMs?}` |
+| POST | `/api/scripts/{id}/frida/{pkg}/call` | 正向调用目标 App 导出函数 `{method, args?, timeoutMs?}` |
+| POST | `/api/scripts/{id}/frida/{pkg}/callback` | 本地模拟目标 App 反向回调 `{action, mode?, args?}` |
 | POST | `/api/run` | 试运行临时脚本（不保存） |
 | GET / DELETE | `/api/logs` | 最近日志（`?limit=50`）/ 清空 |
 
@@ -209,59 +216,70 @@ PC 端 Claude Code 技能：`.claude/skills/shortcutx-script/SKILL.md`（自动�
 ### 工作流程
 1. 在 **LSPosed** 中把目标 App 加入 **ShortcutX** 的作用域。
 2. 在 ShortcutX 脚本中调用 `api.frida.setScript(pkg, handlerJs)` 保存注入脚本（存于 ShortcutX 私有存储）。
-3. 启动目标 App（`api.app.start(pkg)` 或手动打开）：`FridaRuntime` 在 `Application.attachBaseContext` 阶段向 ShortcutX 拉取脚本，将内置 `libfrida-gadget.so` 释放到目标 App 的 `code_cache/shortcutx_frida/` 并加载，脚本随即执行。
+3. 启动目标 App（`api.app.start(pkg)` 或手动打开）：`FridaRuntime` 在 `Application.attachBaseContext` 阶段向 ShortcutX 拉取脚本，将内置 `libfrida-gadget.so` 释放到目标 App 的 `files/shortcutx/` 并于首帧空闲后静默加载。
 4. 在 ShortcutX 脚本中调用 `api.frida.call(pkg, "处理函数名", [参数...], 超时毫秒)`，直接返回原生 JS 对象 `{id, ok, result|error}`。
 5. `api.frida.status(pkg)` / `api.frida.list()` 可查看运行状态与已注册处理函数；设置页「Frida 注入」卡片可查看/移除已配置的 App。
 
 ### 示例
 ```javascript
-// ===== ShortcutX 侧脚本（function main(ctx) 内）=====
+// ===== ShortcutX 侧脚本 =====
 var PKG = "com.example.app";
 
-// ① 注入到目标 App 进程内的 Frida 处理脚本（首次配置 / 修改后需重启目标 App）
-var handler = [
-    'sxExport("getToken", function () {',
-    '    var Util = Java.use("com.example.app.Util");',
-    '    return String(Util.getToken());',
-    '});',
-    'sxExport("callStatic", function (cls, method, sig, args) {',
-    '    var C = Java.use(cls);',
-    '    var impl = C[method].overload.apply(C[method], sig || []);',
-    '    return String(impl.apply(impl, args || []));',
-    '});',
-    'sxNotify("处理脚本已加载");'
-].join("\n");
-api.log(JSON.stringify(api.frida.setScript(PKG, handler)));
+// 反向回调：接收目标 App 的 sx.call / sx.callSync / sx.emit
+api.frida.on("askAi", function (prompt) {
+    return api.ai.chat(prompt);
+});
 
-// ② 启动目标 App，等待注入脚本就绪（hello 事件上报 alive=true）
-api.app.start(PKG);
-for (var i = 0; i < 20; i++) {
-    var st = api.frida.status(PKG);
-    if (st && st.alive) break;
-    api.sleep(300);
+function main(ctx) {
+    // ① 注入到目标 App 进程内的 Frida 扩展脚本（首次配置 / 修改后需重启目标 App）
+    var handler = [
+        'sx.export("getToken", function () {',
+        '    var Util = Java.use("com.example.app.Util");',
+        '    return String(Util.getToken());',
+        '});',
+        'sx.call("askAi", ["帮我总结一句话"], 15000).then(function (res) {',
+        '    sx.log("AI 回复: " + JSON.stringify(res));',
+        '});',
+        'sx.notify("处理脚本已加载");'
+    ].join("\n");
+    api.log(JSON.stringify(api.frida.setScript(PKG, handler)));
+
+    // ② 启动目标 App，等待注入脚本就绪
+    api.app.start(PKG);
+    for (var i = 0; i < 20; i++) {
+        var st = api.frida.status(PKG);
+        if (st && st.alive) break;
+        api.sleep(300);
+    }
+
+    // ③ 正向调用目标 App 内部方法（直接返回原生 JS 对象）
+    var r = api.frida.call(PKG, "getToken", [], 5000);
+    api.log("getToken => " + JSON.stringify(r));
 }
-
-// ③ 调用目标 App 内部方法（直接返回原生 JS 对象）
-var r = api.frida.call(PKG, "getToken", [], 5000);
-api.log("getToken => " + JSON.stringify(r));
 ```
 
-### 注入脚本可用的全局能力
+### 注入脚本可用的能力
 | 名称 | 说明 |
 | --- | --- |
-| `Java` | `frida-java-bridge 7.1.0`：`Java.use` / `Java.perform` / `Java.registerClass` / `Java.choose` 等（与常规 Frida Java 脚本一致） |
-| `sxExport(name, fn)` | 注册处理函数，参数由 `api.frida.call(pkg, name, args)` 的数组展开传入，返回值需可 `JSON.stringify`（否则回退为 `String(result)`） |
-| `sxNotify(text)` | 在 ShortcutX 中弹出 Toast 并写入运行日志 |
-| `sxLog(text)` | 写入 logcat（tag `ShortcutX-Frida`）与 `bridge.log` |
-| Frida 原生 API | `Interceptor`、`NativeFunction`、`NativePointer`、`Memory`、`Module`、`Process`、`setInterval` 等 |
+| `Java` | `frida-java-bridge 7.1.0`：`Java.use` / `Java.perform` / `Java.registerClass` / `Java.choose` 等 |
+| `sx.export(name, fn)` | 注册正向处理函数（支持同步返回值或 Promise），由 `api.frida.call(pkg, name, args)` 展开参数调用 |
+| `sx.onUnload(fn)` | 注册热重载/卸载清理钩子（`api.frida.reload` 重新加载前自动调用） |
+| `sx.emit(action, data)` | 单向异步事件回调到所属 ShortcutX 脚本（不阻塞目标 App） |
+| `sx.call(action, args?, timeoutMs?, cb?)` | 非阻塞反向 RPC，返回 `Promise<{id, ok, result\|error}>` |
+| `sx.callSync(action, args?, timeoutMs?)` | 同步反向 RPC（原生 POSIX 等待，内置死锁检测），禁止在 `sx.export` 同步路径或主线程长阻塞使用 |
+| `sx.store.{get,set,remove,clear,keys,all}` | 按脚本隔离的持久化 KV 存储（`<filesDir>/shortcutx/store/<owner>.json`，支持任意 JSON 值，原生 POSIX 原子读写，清除缓存不丢失） |
+| `sx.notify(text)` | 在 ShortcutX 中弹出 Toast 并写入运行日志 |
+| `sx.log(text)` | 写入 logcat（tag `ShortcutX-Frida`）与 `bridge.log` |
+| `sx.pkg` / `sx.process` / `sx.owner` | 当前目标 App 包名、进程名与所属 ShortcutX 脚本 ID |
+| Frida 原生 API | `Interceptor`、`NativeFunction`、`NativePointer`、`Memory`、`Module`、`Process`、`Socket`、`setInterval` 等 |
 
 ### 注意事项 / 已知限制
-- 仅支持 **arm64-v8a** 设备与目标 App 主进程；目标 App 每次启动都会重新释放并加载 Gadget（等待上限 1.8 秒，超时不影响 App 正常启动；后台 `api.frida.call` 兜底通道需要 ShortcutX 拥有 Root 权限）。
-- 注入脚本会在目标 App 的 `Application.onCreate` 之前开始执行；需要 Application 上下文时请按示例通过 `sxExport` 处理函数（启动完成后）再访问。
-- 不会修改目标 App 的 APK 或签名；需要给目标 App 配置脚本（`api.frida.setScript`）并在 LSPosed / Vector 作用域中勾选它。
-- 目标 App 在后台时：HyperOS Greezer 会拦截发往后台应用的广播，此时自动走 Root 文件信箱通道（延迟约 0.3~0.8 秒）；若目标 App 进程被系统冻结，可先调用 `api.app.acquireKeepAlive(pkg)` / `api.app.thaw(pkg)` 临时放开并解冻，若进程已被杀死则需先 `api.app.start(pkg)` 唤起。
+- 仅支持 **arm64-v8a** 设备；默认仅注入主进程，多进程 App 可在脚本顶部注释块声明 `// @process :tools`（或 `*`）按需隔离注入子进程。
+- 默认非阻塞延迟到首帧 Idle 后加载 Gadget（0ms 冷启动额外耗时）；仅在脚本顶部声明 `// @early` 时才在 `Application.onCreate` 前同步等待注入（最长 1.8 秒，超时不影响 App 正常启动）。
+- 不会修改目标 App 的 APK 或签名；首次配置需重启一次目标 App，后续修改业务逻辑可直接调用 `api.frida.reload(pkg)` 免重启热重载。
+- 目标 App 在后台时：若进程被 HyperOS Greezer 冻结，可先调用 `api.app.acquireKeepAlive(pkg)` / `api.app.thaw(pkg)` 临时放开并解冻（后台文件信箱兜底通道需要 Root 权限），若进程已被杀死则需先 `api.app.start(pkg)` 唤起。
 - 若目标 App 有较强的反调试 / Root / Xposed 检测，注入可能被拦截或导致其退出；少数加固 App 可能无法运行脚本。
-- 注入脚本（含 Java 桥）通过 `ContentProvider.openFile`（`ParcelFileDescriptor`）以 `content://` URI 流式下发，不受 Binder 512KB 大小限制（HTTP API 单次请求上限 8MB）。
+- 注入脚本（含 Java 桥）通过一次性、appId 绑定的 `ContentProvider.openFile`（`ParcelFileDescriptor`）流式下发并在打开 fd 后立即 unlink 删除，不受 Binder 512KB 大小限制（HTTP API 单次请求上限 8MB）。
 
 ---
 

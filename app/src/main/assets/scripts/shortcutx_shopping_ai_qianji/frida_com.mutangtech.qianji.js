@@ -7,26 +7,26 @@
 //   5. uploadImage(fp, fk) - 复用钱迹原生 UploadManager.syncPut 上传图片到七牛
 //   6. saveBills(payload)  - 写入 Bill、更新资产余额、发送本地通知并触发云同步
 
-sxLog("qj_handler_loaded");
+sx.log("qj_handler_loaded");
 
-var KNOWN_VERSION_CODE = 1296; // 钱迹 4.5.7
+var KNOWN_VERSION_CODE = 1298; // 钱迹 4.5.8
 
-// 默认类映射（4.5.7 / 1296），升级后 versionCode 变化会自动触发 probe() 重新探测并持久化缓存
+// 默认类映射（4.5.8 / 1298），升级后 versionCode 变化会自动触发 probe() 重新探测并持久化缓存
 var DEFAULT_CLS = {
-    userMgr: "ib.b",
-    bookMgr: "fe.k",
-    volleyHelper: "vl.a",
-    reqBuilder: "il.c",
-    uploadFactory: "ml.c",
-    syncMgr: "hh.c",
+    userMgr: "kb.b",
+    bookMgr: "he.k",
+    volleyHelper: "xl.a",
+    reqBuilder: "kl.c",
+    uploadFactory: "ol.c",
+    syncMgr: "jh.c",
     billHelper: "com.mutangtech.qianji.data.db.dbhelper.o",
     catHelper: "com.mutangtech.qianji.data.db.dbhelper.t",
     assetHelper: "com.mutangtech.qianji.data.db.dbhelper.b",
     bookHelper: "com.mutangtech.qianji.data.db.dbhelper.p",
     // 可选事件/工具类（缺失时自动降级，不影响主流程）
     idUtil: "db.h",
-    billEvent: "se.c",
-    eventBus: "ie.a"
+    billEvent: "ue.c",
+    eventBus: "ke.a"
 };
 
 // 核心必需键（全部验证通过才视为可用映射）
@@ -62,7 +62,7 @@ function runInJava(fn) {
         try {
             res = fn();
         } catch (e) {
-            sxLog("qj_err: " + e);
+            sx.log("qj_err: " + e);
             res = { ok: false, error: String(e) };
         }
     });
@@ -92,11 +92,6 @@ function getAppContext() {
     }
 }
 
-function getPrefs(name) {
-    var ctx = getAppContext();
-    return ctx ? ctx.getSharedPreferences(name, 0) : null;
-}
-
 function getAppVersion() {
     try {
         var ctx = getAppContext();
@@ -111,160 +106,349 @@ function getAppVersion() {
     }
 }
 
-/* ==================== 抗混淆特征探测与缓存 ==================== */
+/* ==================== 抗混淆特征探测与缓存（零 GlobalRef 纯 JNI 反射） ==================== */
+
+function getAppClassLoader() {
+    var ctx = getAppContext();
+    return ctx ? ctx.getClassLoader() : null;
+}
+
+function loadClassNoInit(name, cl) {
+    if (!name) return null;
+    try {
+        var JClass = Java.use("java.lang.Class");
+        return cl ? JClass.forName(name, false, cl) : JClass.forName(name);
+    } catch (e) {
+        return null;
+    }
+}
 
 function isClassMapValid(map) {
+    var cl = getAppClassLoader();
     for (var i = 0; i < REQUIRED_KEYS.length; i++) {
         var k = REQUIRED_KEYS[i];
         if (!map[k]) return false;
-        try {
-            Java.use(map[k]);
-        } catch (e) {
-            return false;
+        if (!loadClassNoInit(map[k], cl)) return false;
+    }
+    return true;
+}
+
+function collectCandidateClassNames(cl, env) {
+    var DBHELPER_PREFIX = "com.mutangtech.qianji.data.db.dbhelper.";
+    var FAST_OBF_RE = /^[a-z]{1,2}\.[a-z]$/;
+    var BROAD_OBF_RE = /^[a-z]{1,3}\.[a-zA-Z0-9_]+$/;
+    var seen = {};
+    var priority = [];
+    var secondary = [];
+
+    function maybeAdd(name) {
+        if (!name || seen[name]) return;
+        if (name.indexOf("$") >= 0) return;
+        if (name.indexOf(DBHELPER_PREFIX) === 0 || FAST_OBF_RE.test(name)) {
+            seen[name] = true;
+            priority.push(name);
+        } else if (BROAD_OBF_RE.test(name)) {
+            seen[name] = true;
+            secondary.push(name);
         }
+    }
+
+    // 1. 优先从 BaseDexClassLoader.pathList.dexElements 枚举全量 DEX 类名（使用纯 JNI 零 GlobalRef）
+    try {
+        if (cl) {
+            var BaseDexCL = Java.use("dalvik.system.BaseDexClassLoader");
+            var pathListField = BaseDexCL.class.getDeclaredField("pathList");
+            pathListField.setAccessible(true);
+            var pathList = pathListField.get(cl);
+            if (pathList) {
+                var dexElementsField = pathList.getClass().getDeclaredField("dexElements");
+                dexElementsField.setAccessible(true);
+                var elements = dexElementsField.get(pathList);
+                var JArray = Java.use("java.lang.reflect.Array");
+                var len = JArray.getLength(elements);
+                var DexFile = Java.use("dalvik.system.DexFile");
+
+                var enumCls = env.findClass("java/util/Enumeration");
+                var hasMoreMid = env.getMethodId(enumCls, "hasMoreElements", "()Z");
+                var nextElemMid = env.getMethodId(enumCls, "nextElement", "()Ljava/lang/Object;");
+                var callBool0 = env.vaMethod("uint8", []);
+                var callObj0 = env.vaMethod("pointer", []);
+
+                for (var i = 0; i < len; i++) {
+                    var elem = JArray.get(elements, i);
+                    if (!elem) continue;
+                    var dfField = elem.getClass().getDeclaredField("dexFile");
+                    dfField.setAccessible(true);
+                    var df = dfField.get(elem);
+                    if (!df) continue;
+                    var entries = Java.cast(df, DexFile).entries();
+                    var entriesPtr = entries.$h;
+                    while (callBool0(env.handle, entriesPtr, hasMoreMid) !== 0) {
+                        var strPtr = callObj0(env.handle, entriesPtr, nextElemMid);
+                        if (!strPtr.isNull()) {
+                            maybeAdd(env.stringFromJni(strPtr));
+                            env.deleteLocalRef(strPtr);
+                        }
+                    }
+                }
+                env.deleteLocalRef(enumCls);
+            }
+        }
+    } catch (eDex) {
+        sx.log("dex enumerate fallback: " + eDex);
+    }
+
+    // 2. 兜底合并已加载类（仅按白名单过滤）
+    if (priority.length === 0 && secondary.length === 0) {
+        try {
+            var loaded = Java.enumerateLoadedClassesSync();
+            for (var j = 0; j < loaded.length; j++) {
+                maybeAdd(loaded[j]);
+            }
+        } catch (eLoaded) {
+            sx.log("loaded enumerate error: " + eLoaded);
+        }
+    }
+    return { priority: priority, secondary: secondary };
+}
+
+function hasAllRequired(map) {
+    for (var i = 0; i < REQUIRED_KEYS.length; i++) {
+        if (!map[REQUIRED_KEYS[i]]) return false;
     }
     return true;
 }
 
 function probeClasses(baseMap) {
-    var found = copyMap(baseMap);
-    var loaded = [];
-    try {
-        loaded = Java.enumerateLoadedClassesSync();
-    } catch (e) {
-        sxLog("probe enumerate error: " + e);
-        return found;
-    }
+    var tStart = Date.now();
+    var cl = getAppClassLoader();
+    var env = Java.vm.getEnv();
+    var found = {};
+    var buckets = collectCandidateClassNames(cl, env);
+    sx.log("probe priority=" + buckets.priority.length + " secondary=" + buckets.secondary.length);
 
     var DBHELPER_PREFIX = "com.mutangtech.qianji.data.db.dbhelper.";
     var MODEL_ASSET = "com.mutangtech.qianji.data.model.AssetAccount";
     var MODEL_BILL = "com.mutangtech.qianji.data.model.Bill";
     var MODEL_BOOK = "com.mutangtech.qianji.data.model.Book";
+    var TARGET_METHODS = {
+        getLoginUserID: 1,
+        getUserToken: 1,
+        isLogin: 1,
+        isFakeDefaultBook: 1,
+        getRequestQueue: 1,
+        buildSyncStringRequest: 1,
+        buildUploadManager: 1,
+        startPush: 1,
+        onAddBill: 1,
+        sendEmptyAction: 1,
+        saveOrUpdateBill: 1,
+        getByType: 1,
+        findByName: 1,
+        findById: 1
+    };
 
-    for (var i = 0; i < loaded.length; i++) {
-        var name = loaded[i];
-        if (!name || name[0] === "[") continue;
-        if (
-            name.indexOf("android.") === 0 ||
-            name.indexOf("androidx.") === 0 ||
-            name.indexOf("java.") === 0 ||
-            name.indexOf("javax.") === 0 ||
-            name.indexOf("kotlin.") === 0 ||
-            name.indexOf("com.google.") === 0 ||
-            name.indexOf("com.qiniu.") === 0
-        ) {
-            continue;
-        }
+    var clPtr = cl ? cl.$h : NULL;
+    var jClassCls = env.findClass("java/lang/Class");
+    var jMethodCls = env.findClass("java/lang/reflect/Method");
+    var forNameMid = env.getStaticMethodId(jClassCls, "forName", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;");
+    var getDeclaredMethodsMid = env.getMethodId(jClassCls, "getDeclaredMethods", "()[Ljava/lang/reflect/Method;");
+    var getDeclaredFieldMid = env.getMethodId(jClassCls, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;");
+    var clsGetNameMid = env.getMethodId(jClassCls, "getName", "()Ljava/lang/String;");
+    var mGetNameMid = env.getMethodId(jMethodCls, "getName", "()Ljava/lang/String;");
+    var mGetParamTypesMid = env.getMethodId(jMethodCls, "getParameterTypes", "()[Ljava/lang/Class;");
+    var mGetReturnTypeMid = env.getMethodId(jMethodCls, "getReturnType", "()Ljava/lang/Class;");
 
-        try {
-            var jc = Java.use(name).class;
-            var methods = jc.getDeclaredMethods();
-            var isDbHelper = name.indexOf(DBHELPER_PREFIX) === 0;
+    var callForName = env.staticVaMethod("pointer", ["pointer", "uint8", "pointer"]);
+    var callObj0 = env.vaMethod("pointer", []);
+    var callObj1 = env.vaMethod("pointer", ["pointer"]);
 
-            var hasLoginUid = false;
-            var hasUserToken = false;
-            var hasIsLogin = false;
+    function jniClassName(clsPtr) {
+        if (clsPtr.isNull()) return "";
+        var sPtr = callObj0(env.handle, clsPtr, clsGetNameMid);
+        if (!env.exceptionOccurred().isNull()) { env.exceptionClear(); return ""; }
+        if (sPtr.isNull()) return "";
+        var s = env.stringFromJni(sPtr);
+        env.deleteLocalRef(sPtr);
+        return s;
+    }
 
-            for (var j = 0; j < methods.length; j++) {
-                var md = methods[j];
-                var mn = String(md.getName());
-                var pt = md.getParameterTypes();
-                var rt = String(md.getReturnType().getName());
-
-                // UserManager (ib.b)
-                if (mn === "getLoginUserID" && pt.length === 0 && rt === "java.lang.String") hasLoginUid = true;
-                if (mn === "getUserToken" && pt.length === 0 && rt === "java.lang.String") hasUserToken = true;
-                if (mn === "isLogin" && pt.length === 0 && rt === "boolean") hasIsLogin = true;
-
-                // BookManager (fe.k)
-                if (mn === "isFakeDefaultBook" && pt.length === 1 && String(pt[0].getName()) === MODEL_BOOK) {
-                    found.bookMgr = name;
+    function scanList(list) {
+        for (var i = 0; i < list.length; i++) {
+            var name = list[i];
+            if (env.pushLocalFrame(64) !== 0) continue;
+            try {
+                var nameStr = env.newStringUtf(name);
+                var jcPtr = callForName(env.handle, jClassCls, forNameMid, nameStr, 0, clPtr);
+                if (!env.exceptionOccurred().isNull() || jcPtr.isNull()) {
+                    env.exceptionClear();
+                    continue;
                 }
-
-                // VolleyHelper (vl.a)
-                if (mn === "getRequestQueue" && pt.length === 0 && rt === "com.android.volley.RequestQueue") {
-                    found.volleyHelper = name;
+                var methodsPtr = callObj0(env.handle, jcPtr, getDeclaredMethodsMid);
+                if (!env.exceptionOccurred().isNull() || methodsPtr.isNull()) {
+                    env.exceptionClear();
+                    continue;
                 }
+                var mLen = env.getArrayLength(methodsPtr);
+                var isDbHelper = name.indexOf(DBHELPER_PREFIX) === 0;
 
-                // SyncRequestBuilder (il.c)
-                if (mn === "buildSyncStringRequest" && pt.length === 0) {
-                    found.reqBuilder = name;
-                }
+                var hasLoginUid = false;
+                var hasUserToken = false;
+                var hasIsLogin = false;
 
-                // Qiniu UploadManager Factory (ml.c)
-                if (mn === "buildUploadManager" && pt.length === 1 && String(pt[0].getName()) === "int" &&
-                    rt === "com.qiniu.android.storage.UploadManager") {
-                    found.uploadFactory = name;
-                }
-
-                // SyncMgr (hh.c)
-                if (mn === "startPush" && pt.length === 1 && String(pt[0].getName()) === "android.content.Context") {
-                    found.syncMgr = name;
-                }
-
-                // DB Helpers
-                if (isDbHelper) {
-                    if (mn === "saveOrUpdateBill" && pt.length === 1 && String(pt[0].getName()) === MODEL_BILL) {
-                        found.billHelper = name;
+                for (var j = 0; j < mLen; j++) {
+                    var mdPtr = env.getObjectArrayElement(methodsPtr, j);
+                    if (mdPtr.isNull()) continue;
+                    var mnPtr = callObj0(env.handle, mdPtr, mGetNameMid);
+                    if (!env.exceptionOccurred().isNull() || mnPtr.isNull()) {
+                        env.exceptionClear();
+                        env.deleteLocalRef(mdPtr);
+                        continue;
                     }
-                    if (mn === "getByType" && pt.length === 5 && String(pt[0].getName()) === "java.lang.String" &&
-                        String(pt[1].getName()) === "long") {
-                        found.catHelper = name;
+                    var mn = env.stringFromJni(mnPtr);
+                    env.deleteLocalRef(mnPtr);
+                    if (!TARGET_METHODS[mn]) {
+                        env.deleteLocalRef(mdPtr);
+                        continue;
                     }
-                    if (mn === "findByName" && pt.length === 2 && rt === MODEL_ASSET) {
-                        found.assetHelper = name;
+
+                    if (env.pushLocalFrame(32) === 0) {
+                        try {
+                            var ptPtr = callObj0(env.handle, mdPtr, mGetParamTypesMid);
+                            if (!env.exceptionOccurred().isNull()) { env.exceptionClear(); ptPtr = NULL; }
+                            var ptLen = ptPtr.isNull() ? 0 : env.getArrayLength(ptPtr);
+                            var rtPtr = callObj0(env.handle, mdPtr, mGetReturnTypeMid);
+                            if (!env.exceptionOccurred().isNull()) { env.exceptionClear(); rtPtr = NULL; }
+                            var rt = jniClassName(rtPtr);
+                            var p0 = ptLen > 0 ? jniClassName(env.getObjectArrayElement(ptPtr, 0)) : "";
+                            var p1 = ptLen > 1 ? jniClassName(env.getObjectArrayElement(ptPtr, 1)) : "";
+
+                            // UserManager (4.5.7: ib.b)
+                            if (mn === "getLoginUserID" && ptLen === 0 && rt === "java.lang.String") hasLoginUid = true;
+                            if (mn === "getUserToken" && ptLen === 0 && rt === "java.lang.String") hasUserToken = true;
+                            if (mn === "isLogin" && ptLen === 0 && rt === "boolean") hasIsLogin = true;
+
+                            // BookManager (4.5.7: fe.k)
+                            if (mn === "isFakeDefaultBook" && ptLen === 1 && p0 === MODEL_BOOK) {
+                                found.bookMgr = name;
+                            }
+
+                            // VolleyHelper (4.5.7: vl.a)
+                            if (mn === "getRequestQueue" && ptLen === 0 && rt === "com.android.volley.RequestQueue") {
+                                found.volleyHelper = name;
+                            }
+
+                            // SyncRequestBuilder (4.5.7: il.c)
+                            if (mn === "buildSyncStringRequest" && ptLen === 0) {
+                                found.reqBuilder = name;
+                            }
+
+                            // Qiniu UploadManager Factory (4.5.7: ml.c)
+                            if (mn === "buildUploadManager" && ptLen === 1 && p0 === "int" &&
+                                rt === "com.qiniu.android.storage.UploadManager") {
+                                found.uploadFactory = name;
+                            }
+
+                            // SyncMgr (4.5.7: hh.c)
+                            if (mn === "startPush" && ptLen === 1 && p0 === "android.content.Context") {
+                                found.syncMgr = name;
+                            }
+
+                            // 可选：BillEvent (4.5.7: se.c) & EventBus (4.5.7: ie.a)
+                            if (mn === "onAddBill" && ptLen === 2 && p0 === MODEL_BILL && p1 === "boolean") {
+                                found.billEvent = name;
+                            }
+                            if (mn === "sendEmptyAction" && ptLen === 1 && p0 === "java.lang.String") {
+                                var fNameStr = env.newStringUtf("ACTION_ASSET_CHANGED_LOCAL");
+                                var fPtr = callObj1(env.handle, jcPtr, getDeclaredFieldMid, fNameStr);
+                                if (!env.exceptionOccurred().isNull()) {
+                                    env.exceptionClear();
+                                } else if (!fPtr.isNull()) {
+                                    found.eventBus = name;
+                                }
+                            }
+
+                            // DB Helpers
+                            if (isDbHelper) {
+                                if (mn === "saveOrUpdateBill" && ptLen === 1 && p0 === MODEL_BILL) {
+                                    found.billHelper = name;
+                                }
+                                if (mn === "getByType" && ptLen === 5 && p0 === "java.lang.String" && p1 === "long") {
+                                    found.catHelper = name;
+                                }
+                                if (mn === "findByName" && ptLen === 2 && rt === MODEL_ASSET) {
+                                    found.assetHelper = name;
+                                }
+                                if (mn === "findById" && ptLen === 2 && rt === MODEL_BOOK) {
+                                    found.bookHelper = name;
+                                }
+                            }
+                        } finally {
+                            env.popLocalFrame(NULL);
+                        }
                     }
-                    if (mn === "findById" && pt.length === 2 && rt === MODEL_BOOK) {
-                        found.bookHelper = name;
-                    }
+                    env.deleteLocalRef(mdPtr);
                 }
+
+                if (hasLoginUid && hasUserToken && hasIsLogin) {
+                    found.userMgr = name;
+                }
+            } catch (e2) {
+                if (!env.exceptionOccurred().isNull()) env.exceptionClear();
+            } finally {
+                env.popLocalFrame(NULL);
             }
-
-            if (hasLoginUid && hasUserToken && hasIsLogin) {
-                found.userMgr = name;
+            if (hasAllRequired(found) && found.billEvent && found.eventBus) {
+                break;
             }
-        } catch (e2) {
-            // 忽略无法反射的类
         }
     }
-    return found;
+
+    try {
+        scanList(buckets.priority);
+        if (!hasAllRequired(found) && buckets.secondary.length > 0) {
+            scanList(buckets.secondary);
+        }
+    } finally {
+        env.deleteLocalRef(jClassCls);
+        env.deleteLocalRef(jMethodCls);
+    }
+    sx.log("probe done in " + (Date.now() - tStart) + "ms found=" + Object.keys(found).length);
+    return copyMap(baseMap, found);
 }
 
 function resolveClasses(force) {
     var ver = getAppVersion();
-    var sp = getPrefs("shortcutx_qj_cls");
 
-    // 1. 优先读取同 versionCode 的缓存映射
-    if (!force && sp && ver.code > 0 && toNum(sp.getInt("vc", 0)) === ver.code) {
-        var cachedJson = String(sp.getString("cj", "") || "");
-        if (cachedJson.length > 2) {
-            try {
-                var parsed = copyMap(DEFAULT_CLS, JSON.parse(cachedJson));
-                if (isClassMapValid(parsed)) {
-                    CLS = parsed;
-                    CLS_META = { versionCode: ver.code, versionName: ver.name, source: "cache" };
-                    return CLS;
-                }
-            } catch (e) {}
+    // 1. 优先读取同 versionCode 的 sx.store 隔离持久化缓存
+    if (!force && ver.code > 0) {
+        var cached = sx.store.get("cls_cache");
+        if (cached && toNum(cached.vc) === ver.code && cached.cls && typeof cached.cls === "object") {
+            var parsed = copyMap(DEFAULT_CLS, cached.cls);
+            if (isClassMapValid(parsed)) {
+                CLS = parsed;
+                CLS_META = { versionCode: ver.code, versionName: ver.name, source: "cache" };
+                return CLS;
+            }
         }
     }
 
-    // 2. 如果是已知适配版本且默认映射可用，直接采用并缓存
+    // 2. 如果是已知适配版本且默认映射可用，直接采用并持久化到 sx.store
     if (!force && (ver.code === KNOWN_VERSION_CODE || ver.code === 0) && isClassMapValid(DEFAULT_CLS)) {
         CLS = copyMap(DEFAULT_CLS);
         CLS_META = { versionCode: ver.code, versionName: ver.name, source: "default" };
-        if (sp && ver.code > 0) {
-            sp.edit().putInt("vc", ver.code).putString("cj", JSON.stringify(CLS)).apply();
+        if (ver.code > 0) {
+            sx.store.set("cls_cache", { vc: ver.code, cls: CLS });
         }
         return CLS;
     }
 
-    // 3. 版本升级或强制重探：扫描已加载类并按特征自动匹配
+    // 3. 版本升级或强制重探：全量 DEX 纯 JNI 反射特征匹配并缓存
     var probed = probeClasses(DEFAULT_CLS);
     CLS = probed;
     CLS_META = { versionCode: ver.code, versionName: ver.name, source: "probed" };
-    if (sp && ver.code > 0 && isClassMapValid(CLS)) {
-        sp.edit().putInt("vc", ver.code).putString("cj", JSON.stringify(CLS)).apply();
+    if (ver.code > 0 && isClassMapValid(CLS)) {
+        sx.store.set("cls_cache", { vc: ver.code, cls: CLS });
     }
     return CLS;
 }
@@ -272,10 +456,10 @@ function resolveClasses(force) {
 /* ==================== Token 缓存与同步刷新 ==================== */
 
 function getCachedToken() {
-    var sp = getPrefs("shortcutx_qj_tok");
-    if (!sp) return { ok: false, expireAt: 0, remainSec: 0 };
-    var tok = String(sp.getString("val", "") || "");
-    var exp = toNum(sp.getLong("exp", 0));
+    var cached = sx.store.get("qiniu_tok");
+    if (!cached || typeof cached !== "object") return { ok: false, expireAt: 0, remainSec: 0 };
+    var tok = String(cached.val || "");
+    var exp = toNum(cached.exp || 0);
     var now = Math.floor(Date.now() / 1000);
     if (tok.length > 0 && exp > now + 60) {
         return { ok: true, token: tok, expireAt: exp, remainSec: exp - now, source: "cache" };
@@ -324,10 +508,7 @@ function refreshTokenSync() {
             var tokStr = String(token);
             var exp = toNum(data.expireAt || data.expire_at || 0) || parseQiniuDeadline(tokStr);
             if (!exp) exp = Math.floor(Date.now() / 1000) + 3600;
-            var sp = getPrefs("shortcutx_qj_tok");
-            if (sp) {
-                sp.edit().putString("val", tokStr).putLong("exp", exp).apply();
-            }
+            sx.store.set("qiniu_tok", { val: tokStr, exp: exp });
             return {
                 ok: true,
                 token: tokStr,
@@ -344,14 +525,14 @@ function refreshTokenSync() {
 
 /* ==================== 导出方法 ==================== */
 
-sxExport("getClassMap", function (force) {
+sx.export("getClassMap", function (force) {
     return runInJava(function () {
         resolveClasses(Boolean(force));
         return { ok: isClassMapValid(CLS), meta: CLS_META, cls: CLS };
     });
 });
 
-sxExport("ping", function () {
+sx.export("ping", function () {
     return runInJava(function () {
         resolveClasses(false);
         var userMgr = Java.use(CLS.userMgr).getInstance();
@@ -364,7 +545,7 @@ sxExport("ping", function () {
     });
 });
 
-sxExport("getMeta", function (preferredBookId) {
+sx.export("getMeta", function (preferredBookId) {
     return runInJava(function () {
         resolveClasses(false);
         var userMgr = Java.use(CLS.userMgr).getInstance();
@@ -438,7 +619,7 @@ sxExport("getMeta", function (preferredBookId) {
     });
 });
 
-sxExport("getUploadToken", function () {
+sx.export("getUploadToken", function () {
     return runInJava(function () {
         resolveClasses(false);
         var cached = getCachedToken();
@@ -446,7 +627,7 @@ sxExport("getUploadToken", function () {
     });
 });
 
-sxExport("uploadImage", function (filePath, fileKey) {
+sx.export("uploadImage", function (filePath, fileKey) {
     return runInJava(function () {
         resolveClasses(false);
         var file = Java.use("java.io.File").$new(String(filePath || ""));
@@ -483,7 +664,7 @@ function nextBillId() {
     }
 }
 
-sxExport("saveBills", function (payload) {
+sx.export("saveBills", function (payload) {
     return runInJava(function () {
         resolveClasses(false);
         var d = (typeof payload === "string") ? JSON.parse(payload) : payload;

@@ -4,104 +4,96 @@ import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
 import android.util.Log;
 
 import com.lilinnan.shortcutx.frida.FridaScriptBuilder;
-import com.lilinnan.shortcutx.frida.FridaStore;
-
-import java.io.File;
-import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
 
 /**
- * Manifest receiver that hands the configured Frida handler script to a target App process
- * running {@link FridaRuntime} (injected through LSPosed). Writes the full script to a local
- * cache file and sends only its {@code content://} URI via broadcast to avoid Binder
- * {@code TransactionTooLargeException} (512KB limit).
+ * Manifest-exported receiver for target-App → ShortcutX Frida bridge traffic:
+ * <ul>
+ *   <li>{@code FRIDA_NEED_SCRIPT}: triggers {@link ScriptDispatchProvider#provisionOneTimeScript}
+ *       and sends an explicit broadcast strictly targeted to {@code pkg} with a single-use,
+ *       appId-bound nonce {@code content://} URI and {@code FLAG_GRANT_READ_URI_PERMISSION}
+ *       (bypasses Android 11+ Package Visibility while preventing cross-App token/script theft);</li>
+ *   <li>{@code FRIDA_EVENT}: receives lifecycle/log/notify events even if ShortcutX was cold;</li>
+ *   <li>{@code FRIDA_CALLBACK}: receives reverse callbacks ({@code sx.emit} / {@code sx.call} /
+ *       {@code sx.callSync}), waking up ShortcutX and dispatching to {@link FridaHub}.</li>
+ * </ul>
  */
 public class FridaScriptReceiver extends BroadcastReceiver {
 
     private static final String TAG = "ShortcutX-FridaScript";
-    public static final String CACHE_DIR_NAME = "frida_scripts";
-
-    public static String sanitizePkg(String pkg) {
-        if (pkg == null) return "";
-        return pkg.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
-    }
-
-    public static File getScriptCacheFile(Context context, String pkg) {
-        File dir = new File(context.getCacheDir(), CACHE_DIR_NAME);
-        return new File(dir, sanitizePkg(pkg) + ".js");
-    }
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !FridaScriptBuilder.ACTION_NEED_SCRIPT.equals(intent.getAction())) {
+        if (intent == null || intent.getAction() == null) return;
+        final String action = intent.getAction();
+        final Context app = context.getApplicationContext();
+
+        if (FridaScriptBuilder.ACTION_EVENT.equals(action)) {
+            FridaHub.handleEventIntent(app, intent);
             return;
         }
-        final Context app = context.getApplicationContext();
+
+        if (FridaScriptBuilder.ACTION_CALLBACK.equals(action)) {
+            final PendingResult pending = goAsync();
+            FridaHub.handleCallbackIntent(app, intent, pending);
+            return;
+        }
+
+        if (!FridaScriptBuilder.ACTION_NEED_SCRIPT.equals(action)) {
+            return;
+        }
+
         final String pkg = intent.getStringExtra("pkg");
         final String reqId = intent.getStringExtra("reqId");
-        if (pkg == null || pkg.isEmpty() || FridaScriptBuilder.SHORTCUTX_PACKAGE.equals(pkg)) {
+        final String processName = intent.getStringExtra("processName");
+        final String dataDir = intent.getStringExtra("dataDir");
+        if (pkg == null || pkg.trim().isEmpty()
+                || FridaScriptBuilder.SHORTCUTX_PACKAGE.equals(pkg.trim())) {
             return;
         }
+        final String safePkg = pkg.trim();
         final PendingResult pending = goAsync();
         new Thread(() -> {
             try {
+                ScriptDispatchProvider.ProvisionResult pr =
+                        ScriptDispatchProvider.provisionOneTimeScript(app, safePkg, processName, dataDir);
+
                 Intent reply = new Intent(FridaScriptBuilder.ACTION_SCRIPT);
-                reply.setPackage(pkg);
+                reply.setPackage(safePkg);
                 reply.putExtra("reqId", reqId == null ? "" : reqId);
-                reply.putExtra("pkg", pkg);
-                String fullScript = null;
-                try {
-                    fullScript = FridaStore.buildFullScript(app, pkg);
-                } catch (Throwable t) {
-                    Log.e(TAG, "buildFullScript failed for " + pkg, t);
+                reply.putExtra("pkg", safePkg);
+                if (pr.processes != null && !pr.processes.isEmpty()) {
+                    reply.putStringArrayListExtra("processes", pr.processes);
                 }
-                if (fullScript != null) {
-                    File outFile = getScriptCacheFile(app, pkg);
-                    File dir = outFile.getParentFile();
-                    if (dir != null && !dir.exists()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        dir.mkdirs();
-                    }
-                    File tmp = new File(outFile.getPath() + ".tmp");
-                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                        fos.write(fullScript.getBytes(StandardCharsets.UTF_8));
-                        fos.flush();
-                    }
-                    if (!tmp.renameTo(outFile)) {
-                        if (outFile.exists()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            outFile.delete();
-                        }
-                        //noinspection ResultOfMethodCallIgnored
-                        tmp.renameTo(outFile);
-                    }
-                    String safePkg = sanitizePkg(pkg);
-                    Uri scriptUri = Uri.parse("content://" + ScriptDispatchProvider.AUTHORITY + "/frida_script/" + safePkg);
+                if (pr.error != null && !pr.error.isEmpty()) {
+                    reply.putExtra("error", pr.error);
+                }
+                if (pr.hasScript && pr.scriptUri != null) {
                     try {
-                        app.grantUriPermission(pkg, scriptUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        app.grantUriPermission(safePkg, pr.scriptUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     } catch (Throwable t) {
-                        Log.w(TAG, "grantUriPermission failed for " + pkg + ": " + t.getMessage());
+                        Log.w(TAG, "grantUriPermission failed for " + safePkg + ": " + t.getMessage());
                     }
                     reply.putExtra("hasScript", true);
-                    reply.putExtra("scriptUri", scriptUri.toString());
-                    reply.putExtra("scriptSize", fullScript.length());
-                    reply.putExtra("token", FridaStore.getToken(app, pkg));
-                    reply.putExtra("moduleApk", app.getApplicationInfo().sourceDir);
-                    reply.setClipData(ClipData.newRawUri("frida_script", scriptUri));
+                    reply.putExtra("scriptUri", pr.scriptUri.toString());
+                    reply.putExtra("scriptSize", pr.scriptSize);
+                    reply.putExtra("early", pr.early);
+                    reply.putExtra("token", pr.token);
+                    reply.putExtra("moduleApk", pr.moduleApk);
+                    reply.putExtra("gadgetMeta", pr.gadgetMeta);
+                    reply.setClipData(ClipData.newRawUri("frida_script", pr.scriptUri));
                     reply.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 } else {
                     reply.putExtra("hasScript", false);
                 }
                 reply.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
                 app.sendBroadcast(reply);
-                Log.i(TAG, "Script reply sent to " + pkg + " hasScript=" + (fullScript != null)
-                        + " size=" + (fullScript == null ? 0 : fullScript.length()));
+                Log.i(TAG, "One-time Frida script reply sent to " + safePkg
+                        + " hasScript=" + pr.hasScript + " size=" + pr.scriptSize);
             } catch (Throwable t) {
-                Log.e(TAG, "reply failed for " + pkg, t);
+                Log.e(TAG, "reply failed for " + safePkg, t);
             } finally {
                 try {
                     pending.finish();

@@ -68,13 +68,13 @@ D:\AntigravityProjects\QianJi\
 
 ## 4. Frida 扩展脚本（`qianji_frida_handler.js`）
 
-### 导出方法（`sxExport`）
+### 导出方法（`sx.export`）
 | 方法 | 参数 | 说明 |
 | --- | --- | --- |
 | `getClassMap(force)` | `boolean` | 返回 `{ ok, meta: { versionCode, versionName, source }, cls }`；`force=true` 强制重新全量特征探测 |
 | `ping()` | 无 | 返回 `{ ok, isLogin, userId, clsSource }` |
 | `getMeta(preferredBookId?)` | `number?` | 读取全部账本、资产账户与目标账本支出分类树 |
-| `getUploadToken()` | 无 | 优先读自建缓存 `SharedPreferences("shortcutx_qj_tok")`；过期则通过 Volley `il.c.buildSyncStringRequest().e(RequestFuture, 8000)` 同步刷新 |
+| `getUploadToken()` | 无 | 优先读 `sx.store` 隔离持久化缓存（`qiniu_tok`）；过期则通过 Volley `reqBuilder.buildSyncStringRequest().e(RequestFuture, 8000)` 同步刷新 |
 | `uploadImage(filePath, fileKey?)` | `string, string?` | 内部确保 Token 有效后，调钱迹原生 `ml.c.INSTANCE.value.buildUploadManager(1).syncPut(file, key, token, null)` 上传，并在 `finally` 删除 `file` |
 | `saveBills(payload)` | `object` | `{ bookId, assetId, assetName, timeSec, imageKey, items: [{ name, money, categoryId, remark }] }` |
 
@@ -89,9 +89,9 @@ D:\AntigravityProjects\QianJi\
    - `getLong(String, long)` / `putLong(String, long)` 必须传 **原始 JS 数字**（`0` / `exp`），传 `java.lang.Long.valueOf(...)` 会报重载不匹配。
 4. **抗混淆机制（`resolveClasses` + `probeClasses`）**：
    - `Context` 优先用 Android 原生 `ActivityThread.currentApplication()`（不依赖 `oa.a`）。
-   - Token 缓存在自建 `SharedPreferences("shortcutx_qj_tok")`（不依赖 `za.c`）。
-   - `versionCode` 变化时自动按唯一未混淆方法签名扫描并缓存 10 个核心类到 `SharedPreferences("shortcutx_qj_cls")`：`userMgr`（`ib.b`）、`bookMgr`（`fe.k`）、`volleyHelper`（`vl.a`）、`reqBuilder`（`il.c`）、`uploadFactory`（`ml.c`）、`syncMgr`（`hh.c`）、`billHelper`（`dbhelper.o`）、`catHelper`（`dbhelper.t`）、`assetHelper`（`dbhelper.b`）、`bookHelper`（`dbhelper.p`）。
-   - `idUtil`（`db.h`）、`billEvent`（`se.c`）、`eventBus`（`ie.a`）均为可选，缺失时 `try/catch` 安全降级。
+   - Token 与类映射缓存均保存在按脚本隔离的 `sx.store`（`<filesDir>/shortcutx/store/shortcutx_shopping_ai_qianji.json`），不依赖钱迹内部 prefs 混淆名。
+   - `versionCode` 变化时自动按纯 JNI 零 GlobalRef 反射扫描并缓存 10 个核心类到 `sx.store`（`cls_cache`）：`userMgr`、`bookMgr`、`volleyHelper`、`reqBuilder`、`uploadFactory`、`syncMgr`、`billHelper`、`catHelper`、`assetHelper`、`bookHelper`。
+   - `idUtil`、`billEvent`、`eventBus` 均为可选，缺失时 `try/catch` 安全降级。
 5. **反编译已确认（4.5.7 / 1296）**：
    - 钱迹 `ml.c` / `ml.k` 只负责拿着**现成 Token** 上传七牛，不负责获取 Token。
    - `AddBillIntentAct`（`qianji://publicapi/addbill`）不支持附带图片且有 3000ms 冷却，因此必须走 Frida。
@@ -139,9 +139,9 @@ $sCode = [System.IO.File]::ReadAllText("D:\AntigravityProjects\QianJi\shopping_a
 $sBody = @{ id = "shortcutx_shopping_ai_qianji"; name = "购物 AI 分摊记账"; code = $sCode; overwrite = $true } | ConvertTo-Json -Depth 3 -Compress
 Invoke-RestMethod "$base/api/scripts" -Method Post -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($sBody))
 
-# 2. 部署隔离 Frida 扩展（修改后需彻底划掉钱迹重开生效）
+# 2. 部署隔离 Frida 扩展（reload=$true 可免重启钱迹热重载立即生效）
 $fCode = [System.IO.File]::ReadAllText("D:\AntigravityProjects\QianJi\qianji_frida_handler.js", [System.Text.Encoding]::UTF8)
-$fBody = @{ code = $fCode } | ConvertTo-Json -Compress
+$fBody = @{ code = $fCode; reload = $true } | ConvertTo-Json -Compress
 Invoke-RestMethod "$base/api/scripts/shortcutx_shopping_ai_qianji/frida/com.mutangtech.qianji" -Method Put -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($fBody))
 ```
 

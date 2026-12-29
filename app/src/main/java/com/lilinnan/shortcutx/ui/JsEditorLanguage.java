@@ -253,9 +253,13 @@ public class JsEditorLanguage extends EmptyLanguage {
             {"api.frida.setScript", "api.frida.setScript(\"com.example.app\", handlerScript)", "保存当前脚本专属的目标 App Frida 扩展（frida_<pkg>.js，重启目标 App 生效，返回原生 JS 对象）"},
             {"api.frida.getScript", "api.frida.getScript(\"com.example.app\")", "读取当前脚本专属的目标 App Frida 扩展（返回原生 JS 对象）"},
             {"api.frida.removeScript", "api.frida.removeScript(\"com.example.app\")", "删除当前脚本专属的目标 App Frida 扩展及令牌（返回原生 JS 对象）"},
-            {"api.frida.status", "api.frida.status(\"com.example.app\")", "查看当前脚本在目标 App 的注入状态与方法列表（自动校验 pidof，返回原生 JS 对象）"},
-            {"api.frida.list", "api.frida.list()", "列出当前脚本已配置的全部目标 App Frida 扩展（返回原生 JS 对象）"},
-            {"api.frida.call", "api.frida.call(\"com.example.app\", \"funcName\", [1, 2], 5000)", "调用当前脚本在目标 App 独立方法表内的处理函数（args 支持原生 JS 数组或 JSON 字符串，返回原生 JS 对象 {id, ok, result|error}）"},
+            {"api.frida.status", "api.frida.status(\"com.example.app\")", "查看当前脚本在目标 App 的注入状态、PID、真实目录与方法列表（自动校验 pidof，返回原生 JS 对象）"},
+            {"api.frida.list", "api.frida.list()", "列出当前脚本已配置的全部目标 App Frida 扩展（批量 pidof 检测，返回原生 JS 对象）"},
+            {"api.frida.reload", "api.frida.reload(\"com.example.app\", 5000)", "免重启热重载目标 App 内已保存的 Frida 扩展脚本（触发旧脚本 sx.onUnload 后重新加载，返回原生 JS 对象）"},
+            {"api.frida.call", "api.frida.call(\"com.example.app\", \"funcName\", [1, 2], 5000)", "调用当前脚本在目标 App 独立方法表内的处理函数（支持 Promise 异步返回；args 支持原生 JS 数组或 JSON 字符串，返回原生 JS 对象 {id, ok, result|error}）"},
+            {"api.frida.on", "api.frida.on(\"actionName\", function (arg1) {\n    return {};\n})", "在脚本顶层注册反向回调处理函数（精确匹配收 ...args，this 为事件上下文；通配 \"*\" 收单个事件对象 ev = {pkg, action, mode, callId, args, data}）"},
+            {"api.frida.subscribe", "var sub = api.frida.subscribe(\"com.example.app\", \"eventName\");\n// sub.next(5000) / sub.close()", "预订阅目标 App 通过 sx.emit 推送的事件（在 api.frida.call 之前调用可消除先发后等竞态，不丢弃其他事件，脚本结束自动关闭）"},
+            {"api.frida.waitEvent", "api.frida.waitEvent(\"com.example.app\", \"eventName\", 5000)", "在运行中的 main(ctx) 内阻塞等待目标 App 通过 sx.emit 推送的事件（不丢弃不匹配事件；超时返回 null，返回原生 JS 对象 {pkg, owner, action, args, data, ts}）"},
 
             // =================================================================
             // 13. api.util — Time, Crypto, Encoding & Regex
@@ -273,11 +277,27 @@ public class JsEditorLanguage extends EmptyLanguage {
             {"api.util.regexReplace", "api.util.regexReplace(\"a\", \"b\", text)", "正则全部替换"},
             {"api.util.jsonPretty", "api.util.jsonPretty(str)", "格式化 JSON 字符串（也支持直接传入 JS 对象）"},
 
-            // Frida 注入脚本内（目标 App 进程）全局函数
-            {"sxExport", "sxExport(\"name\", function () {\n    \n})", "注入脚本内注册处理函数"},
-            {"sxNotify", "sxNotify(\"\")", "注入脚本内向 ShortcutX 发送通知"},
-            {"sxLog", "sxLog(\"\")", "注入脚本内写入 logcat 日志"},
+            // Frida 注入脚本内（目标 App 进程）隔离命名空间 sx.*
+            {"sx.", "sx.", "【Frida】目标 App 进程内按脚本隔离的双向桥接命名空间"},
+            {"sx.export", "sx.export(\"name\", function () {\n    \n})", "注册正向导出函数（支持同步返回值或 Promise）"},
+            {"sx.onUnload", "sx.onUnload(function () {\n    \n})", "注册热重载/卸载清理钩子（调用 api.frida.reload 时在重载前自动执行）"},
+            {"sx.emit", "sx.emit(\"eventName\", {})", "向所属 ShortcutX 脚本发送单向异步事件（不阻塞目标 App）"},
+            {"sx.call", "sx.call(\"actionName\", [], 15000).then(function (res) {\n    \n})", "异步反向调用所属 ShortcutX 脚本逻辑（返回 Promise<{id, ok, result|error}>，不阻塞目标 App 主线程）"},
+            {"sx.callSync", "sx.callSync(\"actionName\", [], 8000)", "同步反向调用所属 ShortcutX 脚本逻辑（直接返回 {id, ok, result|error}；禁止在 sx.export 同步路径内调用，仅建议用于目标 App 后台线程）"},
+            {"sx.store.", "sx.store.", "【Frida】按脚本隔离的目标 App 内持久化 KV 存储（files/shortcutx/store/<owner>.json）"},
+            {"sx.store.get", "sx.store.get(\"key\", null)", "读取持久化键值（支持任意 JSON 值，不存在返回 defaultValue 或 null）"},
+            {"sx.store.set", "sx.store.set(\"key\", value)", "原子写入持久化键值（支持字符串/数字/布尔/对象/数组，纯原生 POSIX 无 JNI 开销）"},
+            {"sx.store.remove", "sx.store.remove(\"key\")", "删除指定持久化键"},
+            {"sx.store.clear", "sx.store.clear()", "清空当前脚本在目标 App 内的全部持久化数据"},
+            {"sx.store.keys", "sx.store.keys()", "列出当前脚本已保存的全部键名数组"},
+            {"sx.store.all", "sx.store.all()", "返回当前脚本全部持久化键值对象副本"},
+            {"sx.notify", "sx.notify(\"\")", "在 ShortcutX 中弹出 Toast 并写入运行日志"},
+            {"sx.log", "sx.log(\"\")", "写入目标 App bridge.log 与 logcat 日志"},
+            {"sx.pkg", "sx.pkg", "当前注入的目标 App 包名"},
+            {"sx.process", "sx.process", "当前注入的目标进程名（多进程 App 可用顶部 // @process 指令配置）"},
+            {"sx.owner", "sx.owner", "当前 Frida 扩展所属的 ShortcutX 脚本 ID"},
             // Globals & ctx
+            {"function onFrida", "function onFrida(ctx) {\n    // ctx.frida = { pkg, action, mode, callId, args, data }\n}", "可选 Frida 反向回调兜底入口（当未命中 api.frida.on 时调用）"},
             {"triggerAction", "ctx.triggerAction", "当前触发的快捷键 action（系统分享面板触发时为 'share'）"},
             {"functionId", "ctx.functionId", "当前脚本唯一 ID"},
             {"isScreenLocked", "ctx.isScreenLocked", "触发时是否锁屏"},
@@ -450,7 +470,9 @@ public class JsEditorLanguage extends EmptyLanguage {
         StringBuilder sb = new StringBuilder();
         for (String[] entry : COMPLETION_ENTRIES) {
             String label = entry[0];
-            if ((label.startsWith("api.") && !label.endsWith(".")) || label.startsWith("sx")) {
+            if ((label.startsWith("api.") && !label.endsWith("."))
+                    || (label.startsWith("sx.") && !label.endsWith("."))
+                    || "function onFrida".equals(label)) {
                 sb.append("- ").append(entry[1]).append(" : ").append(entry[2]).append('\n');
             }
         }
@@ -503,12 +525,11 @@ public class JsEditorLanguage extends EmptyLanguage {
     }
 
     /**
-     * Frida 注入相关 API（api.frida.* 以及注入脚本内的 sxExport/sxNotify/sxLog）不提供给 AI 生成：
+     * Frida 注入相关 API（api.frida.*、注入脚本内的 sx.* 以及 onFrida）不提供给 AI 生成：
      * AI 在 App 内无法获知其他 App 的源码/类结构，无法写出可用的注入处理脚本，仅在编辑器补全中保留供手动使用。
      */
     private static boolean isFridaEntry(String label) {
-        return label != null && (label.startsWith("api.frida")
-                || "sxExport".equals(label) || "sxNotify".equals(label) || "sxLog".equals(label));
+        return label != null && (label.startsWith("api.frida") || label.startsWith("sx.") || "function onFrida".equals(label));
     }
 
     private String extractPrefix(ContentReference content, CharPosition pos) {

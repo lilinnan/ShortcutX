@@ -130,12 +130,14 @@
             android:exported="true"
             android:grantUriPermissions="true" />
 
-        <!-- Hands the configured Frida handler script to target Apps (injected via LSPosed) -->
+        <!-- Bidirectional Frida bridge receiver: script provisioning handshake (UID-bound one-time URI), events, and reverse callbacks -->
         <receiver
             android:name=".FridaScriptReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.lilinnan.shortcutx.action.FRIDA_NEED_SCRIPT" />
+                <action android:name="com.lilinnan.shortcutx.action.FRIDA_EVENT" />
+                <action android:name="com.lilinnan.shortcutx.action.FRIDA_CALLBACK" />
             </intent-filter>
         </receiver>
 
