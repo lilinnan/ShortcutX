@@ -60,6 +60,45 @@ public final class ScriptEngine {
     private static final Map<String, CompiledEntry> COMPILED_CACHE = new ConcurrentHashMap<>();
     private static final Pattern CALLBACK_HINT_PATTERN = Pattern.compile(
             "api\\s*\\.\\s*frida\\s*\\.\\s*on\\s*\\(|\\bfunction\\s+onFrida\\s*\\(");
+    private static final Pattern JS_COMMENTS_PATTERN = Pattern.compile(
+            "//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/");
+    private static volatile ScriptableObject sSealedStdObjects;
+
+    private static Scriptable newLightScope(org.mozilla.javascript.Context rhino) {
+        try {
+            ScriptableObject proto = sSealedStdObjects;
+            if (proto == null) {
+                synchronized (ScriptEngine.class) {
+                    proto = sSealedStdObjects;
+                    if (proto == null) {
+                        proto = rhino.initStandardObjects(null, false);
+                        // Remove lazy E4X XML ctors before sealing: Android's Harmony DocumentBuilderFactory
+                        // rejects FEATURE_SECURE_PROCESSING when Rhino eagerly initializes XMLLibImpl on sealObject().
+                        proto.delete("XML");
+                        proto.delete("XMLList");
+                        proto.delete("Namespace");
+                        proto.delete("QName");
+                        proto.delete("isXMLName");
+                        proto.sealObject();
+                        sSealedStdObjects = proto;
+                    }
+                }
+            }
+            Scriptable scope = rhino.newObject(proto);
+            scope.setPrototype(proto);
+            scope.setParentScope(null);
+            return scope;
+        } catch (Throwable t) {
+            Log.w(TAG, "newLightScope fallback to initStandardObjects: " + t.getMessage());
+            return rhino.initStandardObjects();
+        }
+    }
+
+    private static boolean detectCallbackHint(String code) {
+        if (code == null || code.isEmpty()) return false;
+        String stripped = JS_COMMENTS_PATTERN.matcher(code).replaceAll(" ");
+        return CALLBACK_HINT_PATTERN.matcher(stripped).find();
+    }
 
     public static boolean isRunning(String scriptId) {
         return scriptId != null && RUNNING_SCRIPTS.contains(scriptId);
@@ -74,7 +113,7 @@ public final class ScriptEngine {
         if (cached != null && item.code.equals(cached.code)) {
             return cached.hasCallbackHint;
         }
-        return CALLBACK_HINT_PATTERN.matcher(item.code).find();
+        return detectCallbackHint(item.code);
     }
 
     /** Evicts cached compiled Rhino bytecode when a script is updated or deleted. */
@@ -92,7 +131,7 @@ public final class ScriptEngine {
                 return cached.script;
             }
             Script compiled = rhino.compileString(safeCode, scriptId + ".js", 1, null);
-            boolean hint = CALLBACK_HINT_PATTERN.matcher(safeCode).find();
+            boolean hint = detectCallbackHint(safeCode);
             COMPILED_CACHE.put(scriptId, new CompiledEntry(safeCode, compiled, hint));
             return compiled;
         }
@@ -278,7 +317,7 @@ public final class ScriptEngine {
             wrapFactory.setJavaPrimitiveWrap(false);
             rhino.setWrapFactory(wrapFactory);
 
-            Scriptable scope = rhino.initStandardObjects();
+            Scriptable scope = newLightScope(rhino);
             ScriptApi api = new ScriptApi(context, scriptId, runToken, scope) {
                 @Override
                 public void log(String message) {
@@ -383,6 +422,7 @@ public final class ScriptEngine {
             Context context,
             String ownerScriptId,
             String pkg,
+            String processName,
             String action,
             String mode,
             String callId,
@@ -422,7 +462,7 @@ public final class ScriptEngine {
             wrapFactory.setJavaPrimitiveWrap(false);
             rhino.setWrapFactory(wrapFactory);
 
-            Scriptable scope = rhino.initStandardObjects();
+            Scriptable scope = newLightScope(rhino);
             ScriptApi api = new ScriptApi(context, item.id, runToken, scope) {
                 @Override
                 public void log(String message) {
@@ -454,6 +494,8 @@ public final class ScriptEngine {
 
             Scriptable fridaObj = rhino.newObject(scope);
             ScriptableObject.putProperty(fridaObj, "pkg", pkg == null ? "" : pkg);
+            ScriptableObject.putProperty(fridaObj, "process",
+                    (processName == null || processName.isEmpty()) ? (pkg == null ? "" : pkg) : processName);
             ScriptableObject.putProperty(fridaObj, "action", action == null ? "" : action);
             ScriptableObject.putProperty(fridaObj, "mode", mode == null ? "emit" : mode);
             ScriptableObject.putProperty(fridaObj, "callId", callId == null ? "" : callId);

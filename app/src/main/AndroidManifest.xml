@@ -127,6 +127,12 @@
         <provider
             android:name=".ScriptDispatchProvider"
             android:authorities="com.lilinnan.shortcutx.provider"
+            android:exported="true" />
+
+        <!-- Dedicated one-time, UID-bound ContentProvider for Frida script provisioning -->
+        <provider
+            android:name=".frida.FridaScriptProvider"
+            android:authorities="com.lilinnan.shortcutx.frida.provider"
             android:exported="true"
             android:grantUriPermissions="true" />
 

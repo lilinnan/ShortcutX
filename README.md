@@ -75,17 +75,18 @@
 - **统一架构与独立设置页**：全屏页面统一继承 `BaseActivity`（集中管理 edge-to-edge、`WindowInsets.ime` 键盘顶起与主题同步）；「主题色」、「AI 模型」、「本机 API」、「备份与恢复」均拥有独立的二级设置页面。
 - 支持 **URL / GitHub / Gist 导入与一键更新**、**导出 `.js`**、**整套 JSON 备份/恢复（含各脚本的 `frida_<pkg>.js`）**、**内置模板**、**搜索过滤**、**反向绑定显示**及**环境状态检测**。
 
-### 7. Frida 双向注入、事件驱动 IPC 与免重启热重载（LSPosed 进程内运行时）
-- 思路参考 [com.fuck.iab (FKIAB)](https://github.com/Xposed-Modules-Repo/com.fuck.iab)：**不重打包、不卸载目标 App**，由 LSPosed 作用域把 ShortcutX 的 `FridaRuntime` 加载进目标 App 进程，再把内置的 `libfrida-gadget.so`（Frida 17.32.3，arm64，带 `size:crc32` 校验）解压到目标 App 真实私有目录 `<filesDir>/shortcutx/`（完整兼容多用户与 HyperOS 应用双开 `user 999`）并 `System.load()`。
+### 7. Frida 双向注入、全双工 Framed Socket IPC 与隔离热重载（LSPosed 进程内运行时）
+- 思路参考 [com.fuck.iab (FKIAB)](https://github.com/Xposed-Modules-Repo/com.fuck.iab)：**不重打包、不卸载目标 App**，由 LSPosed 作用域把 ShortcutX 的 `FridaRuntime` 加载进目标 App 进程（严格校验 `Process.is64Bit()`，触发后立即 `unhook` 零残留开销），再把内置的 `libfrida-gadget.so`（Frida 17.32.3，arm64，带 `size:crc32` 校验；子进程目录通过硬链接零额外磁盘复用）解压到目标 App 真实私有目录 `<filesDir>/shortcutx/`（完整兼容多用户与 HyperOS 应用双开 `user 999`）并 `System.load()`。
 - 内联编译好的 `frida-java-bridge 7.1.0`（`assets/frida_java_bridge.js`，已修补 Android 17 反射兼容问题），注入脚本中可直接 `Java.use(...)` / `Java.vm.getEnv()` / `Interceptor` / `NativeFunction`。
 - **安全边界与闭包隔离**：
   - 桥接内核整体封装在私有外层闭包内，不向 `globalThis` 暴露 `__SX_CONFIG`、Token、方法表或 POSIX 工具；
-  - 目标 App 启动通过显式广播 `FRIDA_NEED_SCRIPT` 发起握手（兼容 Android 11+ 包可见性限制），ShortcutX 仅向目标包名下发附带 `FLAG_GRANT_READ_URI_PERMISSION` 的**一次性、32 位随机 nonce、appId 绑定** `content://` URI，`ScriptDispatchProvider.openFile` 校验 Binder 调用方 `appId` 后打开 fd 并立即 `delete()`，磁盘零明文残留；
-  - 反向回调采用 `bridgeToken` + `ownerToken` 双层鉴权，仅派发给显式注册的 `api.frida.on` / `onFrida`（不开放隐式 `main` 调用），并内置 `sx.callSync` / `api.frida.call` 跨进程同步重入死锁拦截。
-- **低功耗事件驱动双向通信**：
-  - **ShortcutX → 目标 App（正向 RPC）**：`FRIDA_CMD` 由 `FridaRuntime` 专用后台 `HandlerThread` 接收并原子落盘到 `inbox/cmd_<id>.json`，随后敲响进程内 Unix Domain Socket 门铃（`ipc.sock`）以 `<1ms` 唤醒 Frida JS（淘汰 35ms 高频轮询，稳态仅 1500ms 低频兜底）；受理即回轻量 `ack`，避免长耗时方法触发 `su` 轮询风暴；返回值 >180KB 时走 `outbox` 文件 + `replyFile` 指针单次读取。
-  - **目标 App → ShortcutX（反向回调 / RPC）**：`sx.emit` / `sx.call` / `sx.callSync` 通过清单级 `FRIDA_CALLBACK` 广播直达 ShortcutX（被杀也能自动拉起），复用编译后的 Rhino 字节码缓存在有界线程池上并发执行；支持非破坏式 `api.frida.waitEvent` 与消除先发后等竞态的预订阅 `api.frida.subscribe`。
-  - **免重启热重载与多进程**：支持 `api.frida.reload(pkg)` / `POST .../reload` 免重启热重载（重载前自动执行 `sx.onUnload` 清理钩子）；支持顶部 `// @early`（启动早期同步注入）与 `// @process`（多进程 App 指定子进程隔离注入）。
+  - 目标 App 启动通过显式广播 `FRIDA_NEED_SCRIPT` 发起握手（兼容 Android 11+ 包可见性限制），由独立的 `FridaScriptProvider`（含单包限流与容量上限防 DoS）仅向目标包名下发附带 `FLAG_GRANT_READ_URI_PERMISSION` 的**一次性、32 位随机 nonce、appId 绑定** `content://` URI，`openFile` 校验 Binder 调用方 `appId` 后立即删除缓存文件；目标 App 加载脚本发出首次 `hello` 帧后也会自动删除本地 `libfrida-gadget.script.so`，双端磁盘零明文残留；
+  - 反向回调采用 `bridgeToken` + `ownerToken` 双层鉴权，仅派发给显式注册的 `api.frida.on` / `onFrida`（不开放隐式 `main` 调用），并内置基于 `(pkg, processName)` 的单线程与跨线程同步重入死锁拦截。
+- **全双工 Framed Unix Socket 进程内通信 & 分层宿主架构**：
+  - **进程内零写盘通信**：`FridaRuntime`（Java）与 `frida_bridge.js`（Gadget）通过 `s.sock` 建立持久化全双工 `[4B length][UTF-8 JSON]` 帧通道（自动规避 Linux `sun_path` 108 字节上限）；正向指令、`ack`、回包、`hello`/事件、异步 `sx.call`、`sx.emit` 全部内存帧直达，消除常规 RPC 的磁盘 I/O 与每次 `Java.perform` 发广播开销。
+  - **ShortcutX → 目标 App（正向 RPC）**：宿主侧由 `FridaRpcClient` 在独立后台 `HandlerThread` 接收 `ACTION_REPLY`，独立 `REPLY_IO_EXECUTOR` 读取 >180KB `replyFile`，受理即回轻量 `ack`；支持通过 `"pkg:suffix"` 精准路由到指定子进程。
+  - **目标 App → ShortcutX（反向回调 / RPC）**：`FridaCallbackDispatcher` 使用独立线程池与每属主并发限流，复用编译字节码缓存与密封共享标准对象原型快速执行 Rhino 回调；支持非破坏式 `api.frida.waitEvent` 与消除先发后等竞态的预订阅 `api.frida.subscribe`。
+  - **按属主隔离热重载与多进程**：`api.frida.reload(pkg)` / `POST .../reload` 仅卸载并重载当前属主脚本（`replaceAll: false`，不干扰同 App 内其他脚本），重载前自动执行 `sx.onUnload` 清理钩子；支持顶部 `// @early`（启动早期同步注入）与 `// @process`（多进程 App 按 `(pkg, processName)` 严格隔离注入与路由）。
   - 注入脚本内通过冻结的隔离 `sx` 对象交互：`sx.export`、`sx.onUnload`、`sx.emit`、`sx.call`、`sx.callSync`、`sx.store`、`sx.notify`、`sx.log`、`sx.pkg`、`sx.process`、`sx.owner`。
 - AI 脚本生成（`AiGenerateActivity` / `buildAiApiDocs()`）**不包含** Frida 相关 API：`api.frida.*` 与 `sx.*` 仅在编辑器补全和 `/api/docs?full=1` 中提供。
 - 使用前提：在 **LSPosed / Vector 管理器**中把目标 App 勾选进 **ShortcutX 的作用域**（默认作用域仍为 `android`/系统框架，不影响现有快捷键 Hook）。
@@ -97,13 +98,13 @@
 ```text
 app/src/main/java/com/lilinnan/shortcutx/
 ├── BaseActivity.java            # 全屏页面基类（统一 edge-to-edge、IME 与主题同步）
-├── MainHook.java                # Xposed 入口（system_server Hook + 作用域内其他 App 委托 FridaRuntime）
-├── FridaHub.java                # Frida 桥接（ShortcutX 进程侧：广播快路径 + Root 文件信箱兜底 + 调用等待）
-├── FridaScriptReceiver.java     # 向目标 App 下发注入脚本（FRIDA_NEED_SCRIPT → FRIDA_SCRIPT）
+├── MainHook.java                # Xposed 入口（initZygote 采集模块路径 + system_server Hook + 委托 FridaRuntime）
+├── FridaHub.java                # Frida 宿主薄门面（聚合 RPC、回调调度、端点注册与状态查询）
+├── FridaScriptReceiver.java     # 接收目标 App 握手/事件/反向回调广播（限流与异步分发）
 ├── api/                         # 13 个模块化宿主 API（ai/app/clipboard/device/frida/fs/media/net/screen/shell/store/util）
 ├── data/                        # 脚本、规则、AI 配置存储与触发源清单
 ├── dialog/                      # 声明式弹窗引擎（api.ui）
-├── frida/                       # Frida 运行时与脚本构建/存储
+├── frida/                       # 模块化 Frida 架构（FridaProtocol/FridaRuntime/FridaScriptProvider/FridaScriptBuilder/FridaStore/FridaEndpointRegistry/FridaRpcClient/FridaCallbackDispatcher/FridaEventBroker/FridaRootShell）
 ├── ui/
 │   ├── ThemeManager.java        # 设计令牌、深浅色与 16 套主题色管理
 │   ├── AuroraBackgroundView.java# 极简双主题背景画布
@@ -279,7 +280,7 @@ function main(ctx) {
 - 不会修改目标 App 的 APK 或签名；首次配置需重启一次目标 App，后续修改业务逻辑可直接调用 `api.frida.reload(pkg)` 免重启热重载。
 - 目标 App 在后台时：若进程被 HyperOS Greezer 冻结，可先调用 `api.app.acquireKeepAlive(pkg)` / `api.app.thaw(pkg)` 临时放开并解冻（后台文件信箱兜底通道需要 Root 权限），若进程已被杀死则需先 `api.app.start(pkg)` 唤起。
 - 若目标 App 有较强的反调试 / Root / Xposed 检测，注入可能被拦截或导致其退出；少数加固 App 可能无法运行脚本。
-- 注入脚本（含 Java 桥）通过一次性、appId 绑定的 `ContentProvider.openFile`（`ParcelFileDescriptor`）流式下发并在打开 fd 后立即 unlink 删除，不受 Binder 512KB 大小限制（HTTP API 单次请求上限 8MB）。
+- 注入脚本（含 Java 桥）通过独立的 `FridaScriptProvider.openFile`（一次性、appId 绑定 `ParcelFileDescriptor`）流式下发并立即删除缓存，目标 App 加载就绪后自动删除 `.script.so`，不受 Binder 512KB 大小限制（HTTP API 单次请求上限 8MB）。
 
 ---
 

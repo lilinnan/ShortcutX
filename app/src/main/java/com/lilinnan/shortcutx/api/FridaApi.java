@@ -139,14 +139,8 @@ public final class FridaApi {
                 return mHost.toJs(out);
             }
             String pkg = packageName.trim();
-            if (mHost.context.getPackageName().equals(pkg)) {
-                out.put("ok", false);
-                out.put("error", "不能注入 ShortcutX 自身");
-                return mHost.toJs(out);
-            }
             String code = jsCode == null ? "" : jsCode;
             FridaStore.setScriptForOwner(mHost.context, mHost.scriptId, pkg, code);
-            FridaHub.syncEarlyMarkerAsync(mHost.context, pkg);
             out.put("ok", true);
             out.put("pkg", pkg);
             out.put("scriptLength", code.length());
@@ -187,9 +181,6 @@ public final class FridaApi {
             String pkg = packageName == null ? "" : packageName.trim();
             boolean removed = (mHost.scriptId != null && !pkg.isEmpty())
                     && FridaStore.removeScriptForOwner(mHost.context, mHost.scriptId, pkg);
-            if (!pkg.isEmpty()) {
-                FridaHub.syncEarlyMarkerAsync(mHost.context, pkg);
-            }
             out.put("ok", true);
             out.put("pkg", pkg);
             out.put("removed", removed);

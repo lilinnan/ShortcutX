@@ -11,46 +11,48 @@
 - 当**多个 ShortcutX 脚本同时注入同一个目标 App** 时，框架（`FridaStore` + `FridaScriptBuilder` + `assets/frida_bridge.js`）会把整个桥接内核封装在私有外层闭包内（不向 `globalThis` 暴露 `__SX_CONFIG`、Token、方法表或 POSIX 工具），并给每个属主脚本注入冻结的专属 `sx` 命名空间对象：
   - **方法表隔离**：私有 `_tables[scriptId][method]`，不同脚本导出同名方法（如 `ping`）互不冲突。
   - **存储隔离**：`sx.store` 落在目标 App 真实私有目录 `<filesDir>/shortcutx/store/<scriptId>.json`（完整兼容多用户与 HyperOS 应用双开 `user 999`），清 App 缓存不丢失。
-  - **鉴权一次性脚本分发**：目标 App 通过显式广播 `FRIDA_NEED_SCRIPT` 发起握手（兼容 Android 11+ Package Visibility 限制，无需目标 App 声明 `<queries>`），ShortcutX 仅向目标包名发送附带 `FLAG_GRANT_READ_URI_PERMISSION` 的**一次性、appId 绑定、读取即 unlink 删除**的随机 nonce URI，杜绝跨 App 窃取脚本与令牌。
-  - **双层鉴权**：目标 App 级 `bridgeToken` + 属主脚本级 `ownerToken`（存在宿主 `internal.xml`），且反向回调仅分发给显式注册的 `api.frida.on` / `onFrida`（不开放隐式 `main` 调用）。
+  - **鉴权一次性脚本分发**：目标 App 通过显式广播 `FRIDA_NEED_SCRIPT` 发起握手（兼容 Android 11+ Package Visibility 限制，无需目标 App 声明 `<queries>`），ShortcutX 由独立的 `FridaScriptProvider`（含限流与容量上限防 DoS）仅向目标包名发送附带 `FLAG_GRANT_READ_URI_PERMISSION` 的**一次性、appId 绑定、读取即 unlink 删除**的随机 nonce URI；目标 App 加载完脚本收到首次 `hello` 帧后也会自动删除磁盘上的 `libfrida-gadget.script.so`，不留明文令牌与代码。
+  - **多进程严格路由**：宿主状态与广播均按 `(pkg, processName)` 复合键隔离；所有宿主 API（`call`/`status`/`reload`/`subscribe`/`waitEvent`）默认访问主进程，传入 `"com.example.app:tools"` 可精准路由到指定子进程，主/子进程互不干扰。
+  - **按属主隔离热重载**：`api.frida.reload(pkg)` 仅卸载并重载当前调用方脚本（`replaceAll: false`），不干扰同一目标 App 内其他脚本的状态与 Hook。
 
 ### 1.2 目标 App 目录布局
 ```text
 <targetAppFilesDir>/shortcutx/  (普通用户为 /data/user/0/<pkg>/files/shortcutx，双开为 /data/user/999/...)
-├── libfrida-gadget.so          # arm64-v8a Frida 17 Gadget（size+CRC32 校验）
+├── libfrida-gadget.so          # arm64-v8a Frida 17 Gadget（size+CRC32 校验；子进程目录通过硬链接零空间复用）
 ├── libfrida-gadget.so.meta     # 解压完整性校验元数据
 ├── libfrida-gadget.config.so   # 指向 script.so
-├── libfrida-gadget.script.so   # 组装后的完整闭包脚本
-├── ipc.sock                    # 进程内 Unix Domain Socket 门铃（<1ms 事件驱动唤醒，免高频轮询）
-├── inbox/                      # 正向指令信箱（cmd_<id>.json + .dirty）
-├── outbox/                     # 大载荷回包 & 大体积反向回调参数溢出文件（>180KB 自动走文件避免 Binder 512KB 上限）
-├── cb_inbox/                   # 反向回调返回值信箱（reply_<callId>.json + .dirty）
+├── libfrida-gadget.script.so   # 启动临时文件，首次 hello 就绪后自动删除
+├── s.sock                      # 进程内全双工长度前缀 JSON Unix Domain Socket（路径超 96 字节自动降级至 cacheDir）
+├── inbox/                      # 仅作 >180KB 或冻结兜底信箱（由 Java 端消费，常规 RPC 零写盘）
+├── outbox/                     # 大载荷回包 & 大体积反向回调参数溢出文件（>180KB 自动走文件避免 Binder 上限）
+├── cb_inbox/                   # 仅用于同步阻塞 sx.callSync 的回包文件（异步 sx.call 直接走 s.sock 零写盘）
 ├── store/                      # 按脚本隔离的持久化 KV（<scriptId>.json）
-├── alive.json                  # 10s 心跳：{ ts, pid, pkg, process, dir, tables }
-├── bridge.log                  # 原生 POSIX 直写日志（早于 Java 桥初始化即可记录）
+├── alive.json                  # 60s 低频心跳兜底：{ ts, pid, pkg, process, dir, tables }
+├── bridge.log                  # 桥接运行日志
 ├── .early                      # 仅当某注入脚本顶部含 `// @early` 时存在
 ├── .processes                  # 仅当脚本顶部含 `// @process` 时缓存的目标进程声明
 └── proc_<suffix>/              # 多进程 App 命中的子进程独立运行目录
 ```
 
 ### 1.3 顶部指令：`// @early` 与 `// @process`（必须写在文件前 25 行注释块内）
-- **默认模式（推荐）**：`FridaRuntime` 仅注入主进程，在 `Application.onCreate` 中**不阻塞**，异步通过 `ContentProvider` 拉取脚本并等待主线程首帧空闲后再 `System.load(libfrida-gadget.so)`。
+- **默认模式（推荐）**：`FridaRuntime` 仅注入 64 位进程（`Process.is64Bit()`）的主进程，在 `Application.onCreate` 中**不阻塞**，异步拉取脚本并等待主线程首帧空闲后再 `System.load(libfrida-gadget.so)`，且 Hook 触发后立即 `unhook` 零残留开销。
 - **早期 Hook 模式**：仅当必须拦截 `Application.onCreate` 阶段逻辑时，在 `frida_<pkg>.js` 顶部注释区加入：
   ```javascript
   // @early
   ```
-  保存脚本时宿主会自动预同步 `.early` 标记（有 Root 时首次重启即生效）。
+  保存或移除脚本时 `FridaStore` 会自动预同步 `.early` 标记（有 Root 时首次重启即生效）。
 - **多进程注入**：默认仅注入主进程；如需注入子进程，在顶部注释区声明：
   ```javascript
   // @process :tools, :appbrand0   // 或 * 表示全部进程
   ```
+  调用子进程方法时，在宿主侧直接传 `"com.example.app:tools"` 作为包名参数即可。
 
 ### 1.4 通信传输机制
-- **事件驱动 + 零多余 `su`**：
-  - `FridaRuntime` 收到广播后落盘并立即敲响 `ipc.sock`，Frida JS 通过原生 `Socket.listen` epoll 瞬时唤醒（稳态轮询降频至 1500ms 仅作 Root 直写兜底）。
-  - 正向调用采用轻量 `ACK` 机制：目标 App 受理后立即回 `ack`，宿主静等结果，彻底消除长耗时函数触发 250ms `su` 轮询风暴；返回值 >180KB 时通过 `replyFile` 指针单次读取。
-  - 反向回调回复在广播成功时不再额外起 `su` 双写文件。
-- **免重启热重载**：修改 `frida_<pkg>.js` 后可直接调用 `api.frida.reload(pkg)` 或 `POST /api/scripts/{id}/frida/{pkg}/reload`，框架会自动触发旧脚本注册的 `sx.onUnload(fn)` 钩子并热加载最新代码。
+- **进程内全双工 Framed Unix Socket（零磁盘 I/O）**：
+  - `FridaRuntime`（Java）与 `frida_bridge.js`（Gadget）通过 `s.sock` 建立持久化全双工 `[4B length][UTF-8 JSON]` 帧通道。
+  - 正向指令、`ack`、回包、`hello`/事件、异步 `sx.call`、`sx.emit` 均直接走内存 socket 帧，JS 侧不再每次 RPC 触发 `Java.perform` 构造 Intent，也不再写盘或扫目录。
+  - 正向调用采用轻量 `ACK` 机制，返回值 >180KB 时通过 `replyFile` 指针单次读取；宿主侧将回包读取、回调接收、回调执行与后台维护拆分到独立线程池，彻底杜绝线程池饥饿死锁。
+- **免重启隔离热重载**：修改 `frida_<pkg>.js` 后可直接调用 `api.frida.reload(pkg)` 或 `POST /api/scripts/{id}/frida/{pkg}/reload`，仅触发当前脚本注册的 `sx.onUnload(fn)` 钩子并热加载最新代码。
 
 ---
 
@@ -220,7 +222,7 @@ function main(ctx) {
 # 1) 看脚本是否加载、有无 JS 异常或用户日志
 adb shell 'su -c "tail -n 50 /data/user/0/<pkg>/files/shortcutx/bridge.log"'
 
-# 2) 看当前 pid、心跳时间 ts（20s 内才算 alive）及各 scriptId 导出的方法表
+# 2) 看当前 pid、心跳时间 ts 及各 scriptId 导出的方法表
 adb shell 'su -c "cat /data/user/0/<pkg>/files/shortcutx/alive.json"'
 
 # 3) 看指令是否滞留在 inbox 未被消费（多半是目标进程已被冻结）
@@ -253,8 +255,8 @@ adb shell 'su -c "ls -la /data/user/0/<pkg>/files/shortcutx/inbox /data/user/0/<
 - 避免对原始数组类（签名 `[` 开头，如 `[Ljava/lang/String;`）做不必要的字段反射或手动初始化；虽然框架内置的 `frida_java_bridge.js` 已打补丁修复 Android 17 `FindFieldJNI` 空指针崩溃，但用户脚本中自己写反射枚举时同样应跳过以 `[` 开头的类名以及含 `$` 的匿名内部类（除非确有需要）。
 
 ### 坑 4：不要把长阻塞操作直接塞在 `sx.export` 同步路径里
-- `frida_bridge.js` 的 35ms `setInterval` 既消费 `inbox`、又处理反向回调回复、还每 5 秒写一次 `alive.json` 心跳。
-- 超过几秒的重任务（网络请求、大文件上传、全量扫描）应尽量返回 `Promise` 或放到 Java 工作线程回调 resolve，防止心跳中断导致宿主误判目标 App 失联。
+- `frida_bridge.js` 运行在 Frida Gadget 的单线程 JS 事件循环上，既处理 `s.sock` 正向指令帧、又处理异步 `sx.call` 回包帧与定时器。
+- 超过几秒的重任务（网络请求、大文件上传、全量扫描）应尽量返回 `Promise` 或放到 Java 工作线程回调 resolve，避免阻塞 JS 事件循环导致后续指令与心跳排队超时。
 
 ### 坑 5：不要依赖目标 App 内部未公开 SharedPreferences / 文件路径存自己的状态
 - 目标 App 每次升级都可能混淆或改名自己的内部 prefs/db 辅助类；任何属于你脚本自己的状态（探测缓存、上次同步游标、开关配置、临时 token 等），一律存到 `sx.store.*`，不要去蹭目标 App 自己的目录或 SharedPreferences。

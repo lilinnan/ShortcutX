@@ -35,6 +35,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -54,7 +55,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * <p>Matching priority: {@code Lockscreen rule (if locked &amp; !lockAllow)} → exact {@code pkg/Activity}
  * (including {@code pkg/.SubActivity} shorthand) → exact {@code pkg} → global default action.</p>
  */
-public class MainHook implements IXposedHookLoadPackage {
+public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     private static final String TAG = "[ShortcutX] ";
     private static final String TARGET_PACKAGE = "android";
@@ -177,6 +178,13 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         }
         return sDispatchExecutor;
+    }
+
+    @Override
+    public void initZygote(StartupParam startupParam) {
+        if (startupParam != null && startupParam.modulePath != null && !startupParam.modulePath.isEmpty()) {
+            com.lilinnan.shortcutx.frida.FridaRuntime.setModulePath(startupParam.modulePath);
+        }
     }
 
     @Override
@@ -1060,7 +1068,8 @@ public class MainHook implements IXposedHookLoadPackage {
                 String className = param.args[1] instanceof String ? (String) param.args[1] : "";
                 if (action.startsWith("com.lilinnan.shortcutx.action.FRIDA_")
                         || "com.lilinnan.shortcutx.FridaScriptReceiver".equals(className)
-                        || "com.lilinnan.shortcutx.ScriptDispatchProvider".equals(className)) {
+                        || "com.lilinnan.shortcutx.ScriptDispatchProvider".equals(className)
+                        || "com.lilinnan.shortcutx.frida.FridaScriptProvider".equals(className)) {
                     param.setResult(Boolean.TRUE);
                 }
             }

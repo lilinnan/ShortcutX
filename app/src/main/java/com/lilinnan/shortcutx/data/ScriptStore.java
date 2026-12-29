@@ -1,8 +1,8 @@
 package com.lilinnan.shortcutx.data;
 
 import com.lilinnan.shortcutx.ScriptApi;
-import com.lilinnan.shortcutx.ScriptDispatchProvider;
 import com.lilinnan.shortcutx.ScriptEngine;
+import com.lilinnan.shortcutx.frida.FridaScriptProvider;
 import com.lilinnan.shortcutx.frida.FridaStore;
 
 import android.content.Context;
@@ -378,7 +378,7 @@ public final class ScriptStore {
         }
         try {
             FridaStore.pruneOrphanBridgeTokens(context);
-            ScriptDispatchProvider.clearAllScriptCacheFiles(context);
+            FridaScriptProvider.clearAllScriptCacheFiles(context);
         } catch (Throwable ignored) {
         }
         setShareEnabled(context, id, false);

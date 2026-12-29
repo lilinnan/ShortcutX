@@ -6,6 +6,7 @@ import android.content.res.AssetManager;
 import android.util.Log;
 import android.util.Xml;
 
+import com.lilinnan.shortcutx.FridaHub;
 import com.lilinnan.shortcutx.data.ScriptStore;
 
 import org.json.JSONArray;
@@ -19,11 +20,11 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,6 +35,10 @@ import java.util.Set;
  * Persistent per-script isolated store for Frida extension scripts and authentication tokens.
  *
  * <p>Single source of truth: every Frida extension lives at {@code files/<scriptId>/frida_<pkg>.js}.</p>
+ *
+ * <p>All write/remove operations automatically validate package names (rejecting ShortcutX itself)
+ * and schedule {@code .early} marker pre-sync so callers (UI, REST API, Rhino API, backup restore)
+ * stay consistent without duplicating side effects.</p>
  *
  * <p>Header directives supported inside the first 25 lines of {@code frida_<pkg>.js}:</p>
  * <ul>
@@ -47,7 +52,6 @@ public final class FridaStore {
     private static final String TAG = "ShortcutX-FridaStore";
     private static final String PREF = "shortcutx_frida_scripts";
     private static final String KEY_BRIDGE_TOKENS = "bridge_tokens";
-    private static final String ASSET_JAVA_BRIDGE = "frida_java_bridge.js";
     /** Reserved per-script XML for internal framework data (tokens, future flags; never exposed to JS). */
     public static final String INTERNAL_FILE_NAME = "internal.xml";
     private static final String KEY_TOKEN_PREFIX = "frida_token.";
@@ -55,8 +59,10 @@ public final class FridaStore {
     public static final String EXT_FILE_PREFIX = "frida_";
 
     private static final Object LOCK = new Object();
+    private static final SecureRandom RNG = new SecureRandom();
     private static String sJavaBridgeCache;
     private static String sBridgeTemplateCache;
+    private static JSONObject sBridgeTokensCache;
 
     public static final class BuiltPayload {
         public final String fullScript;
@@ -84,27 +90,26 @@ public final class FridaStore {
         return context.getApplicationContext().getSharedPreferences(PREF, Context.MODE_PRIVATE);
     }
 
-    private static JSONObject readBridgeTokens(Context context) {
+    private static JSONObject readBridgeTokensLocked(Context context) {
+        if (sBridgeTokensCache != null) return sBridgeTokensCache;
         try {
             String raw = prefs(context).getString(KEY_BRIDGE_TOKENS, "{}");
-            return new JSONObject(raw == null ? "{}" : raw);
+            sBridgeTokensCache = new JSONObject(raw == null ? "{}" : raw);
         } catch (Throwable t) {
             Log.e(TAG, "readBridgeTokens failed", t);
-            return new JSONObject();
+            sBridgeTokensCache = new JSONObject();
         }
+        return sBridgeTokensCache;
     }
 
-    private static void writeBridgeTokens(Context context, JSONObject obj) {
+    private static void writeBridgeTokensLocked(Context context, JSONObject obj) {
+        sBridgeTokensCache = obj;
         prefs(context).edit().putString(KEY_BRIDGE_TOKENS, obj.toString()).commit();
     }
 
     /** Constant-time token comparison. */
     public static boolean tokenEquals(String a, String b) {
-        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;
-        return MessageDigest.isEqual(
-                a.getBytes(StandardCharsets.UTF_8),
-                b.getBytes(StandardCharsets.UTF_8)
-        );
+        return FridaProtocol.tokenEquals(a, b);
     }
 
     /** Returns the persistent per-package bridge token, or {@code null} if not issued. */
@@ -112,7 +117,7 @@ public final class FridaStore {
         if (pkg == null || pkg.trim().isEmpty()) return null;
         String safePkg = pkg.trim();
         synchronized (LOCK) {
-            String tok = readBridgeTokens(context).optString(safePkg, "");
+            String tok = readBridgeTokensLocked(context).optString(safePkg, "");
             return tok.isEmpty() ? null : tok;
         }
     }
@@ -122,13 +127,13 @@ public final class FridaStore {
         if (pkg == null || pkg.trim().isEmpty()) return null;
         String safePkg = pkg.trim();
         synchronized (LOCK) {
-            JSONObject tokens = readBridgeTokens(context);
+            JSONObject tokens = readBridgeTokensLocked(context);
             String existing = tokens.optString(safePkg, "");
             if (!existing.isEmpty()) return existing;
             String tok = newToken();
             try {
                 tokens.put(safePkg, tok);
-                writeBridgeTokens(context, tokens);
+                writeBridgeTokensLocked(context, tokens);
             } catch (Exception ignored) {
             }
             return tok;
@@ -141,10 +146,10 @@ public final class FridaStore {
         String safePkg = pkg.trim();
         if (hasAnyOwnerForPackage(context, safePkg)) return;
         synchronized (LOCK) {
-            JSONObject tokens = readBridgeTokens(context);
+            JSONObject tokens = readBridgeTokensLocked(context);
             if (tokens.has(safePkg)) {
                 tokens.remove(safePkg);
-                writeBridgeTokens(context, tokens);
+                writeBridgeTokensLocked(context, tokens);
             }
         }
     }
@@ -152,20 +157,23 @@ public final class FridaStore {
     /** Cleans up all bridge tokens whose target packages no longer have any configured owner scripts. */
     public static void pruneOrphanBridgeTokens(Context context) {
         Set<String> active = listAllConfiguredPackages(context);
+        List<String> removedPkgs = new ArrayList<>();
         synchronized (LOCK) {
-            JSONObject tokens = readBridgeTokens(context);
-            List<String> toRemove = new ArrayList<>();
-            java.util.Iterator<String> it = tokens.keys();
+            JSONObject tokens = readBridgeTokensLocked(context);
+            Iterator<String> it = tokens.keys();
             while (it.hasNext()) {
                 String p = it.next();
                 if (!active.contains(p)) {
-                    toRemove.add(p);
+                    removedPkgs.add(p);
                 }
             }
-            if (!toRemove.isEmpty()) {
-                for (String p : toRemove) tokens.remove(p);
-                writeBridgeTokens(context, tokens);
+            if (!removedPkgs.isEmpty()) {
+                for (String p : removedPkgs) tokens.remove(p);
+                writeBridgeTokensLocked(context, tokens);
             }
+        }
+        for (String p : removedPkgs) {
+            FridaHub.syncEarlyMarkerAsync(context, p);
         }
     }
 
@@ -311,9 +319,19 @@ public final class FridaStore {
         return new File(dir, EXT_FILE_PREFIX + safePkg + ".js");
     }
 
-    /** Saves a per-script Frida extension at {@code files/<scriptId>/frida_<pkg>.js} and ensures both tokens. */
+    /**
+     * Validates {@code pkg}, saves a per-script Frida extension at {@code files/<scriptId>/frida_<pkg>.js},
+     * ensures both tokens, and schedules {@code .early} marker sync.
+     */
     public static void setScriptForOwner(Context context, String scriptId, String pkg, String jsCode) throws Exception {
-        File target = getOwnerScriptFile(context, scriptId, pkg);
+        String trimmedPkg = pkg == null ? "" : pkg.trim();
+        if (FridaProtocol.SHORTCUTX_PACKAGE.equals(trimmedPkg)) {
+            throw new IllegalArgumentException("不能注入 ShortcutX 自身");
+        }
+        if (!FridaProtocol.isValidPackageName(trimmedPkg)) {
+            throw new IllegalArgumentException("无效的目标应用包名: " + trimmedPkg);
+        }
+        File target = getOwnerScriptFile(context, scriptId, trimmedPkg);
         if (target == null) {
             throw new IllegalArgumentException("无效的 scriptId 或包名");
         }
@@ -336,8 +354,9 @@ public final class FridaStore {
             //noinspection ResultOfMethodCallIgnored
             tmp.renameTo(target);
         }
-        ensureOwnerToken(context, scriptId, pkg);
-        ensureBridgeToken(context, pkg);
+        ensureOwnerToken(context, scriptId, trimmedPkg);
+        ensureBridgeToken(context, trimmedPkg);
+        FridaHub.syncEarlyMarkerAsync(context, trimmedPkg);
     }
 
     public static String getScriptForOwner(Context context, String scriptId, String pkg) {
@@ -346,11 +365,19 @@ public final class FridaStore {
         return readFileUtf8(f);
     }
 
+    /**
+     * Removes a per-script Frida extension, its owner token, any orphan bridge token,
+     * and schedules {@code .early} marker sync.
+     */
     public static boolean removeScriptForOwner(Context context, String scriptId, String pkg) {
-        File f = getOwnerScriptFile(context, scriptId, pkg);
-        removeOwnerToken(context, scriptId, pkg);
+        String trimmedPkg = pkg == null ? "" : pkg.trim();
+        File f = getOwnerScriptFile(context, scriptId, trimmedPkg);
+        removeOwnerToken(context, scriptId, trimmedPkg);
         boolean deleted = f != null && f.exists() && f.delete();
-        cleanupOrphanBridgeToken(context, pkg);
+        if (!trimmedPkg.isEmpty()) {
+            cleanupOrphanBridgeToken(context, trimmedPkg);
+            FridaHub.syncEarlyMarkerAsync(context, trimmedPkg);
+        }
         return deleted;
     }
 
@@ -448,8 +475,7 @@ public final class FridaStore {
 
     /**
      * Parses header directives ({@code // @early}, {@code // @process ...}) strictly from the
-     * leading comment block of a user Frida extension script (first 25 lines) so string literals
-     * or arbitrary comments deeper in the file cannot cause false positives.
+     * leading comment block of a user Frida extension script (first 25 lines).
      */
     public static HeaderDirectives parseHeaderDirectives(String code) {
         HeaderDirectives d = new HeaderDirectives();
@@ -478,7 +504,7 @@ public final class FridaStore {
 
     /** Returns true if {@code processName} matches a script's {@code @process} declarations. */
     public static boolean matchesProcess(String pkg, String processName, List<String> declared) {
-        String proc = (processName == null || processName.trim().isEmpty()) ? pkg : processName.trim();
+        String proc = FridaProtocol.normalizeProcessName(pkg, processName);
         if (declared == null || declared.isEmpty()) {
             return proc.equals(pkg);
         }
@@ -493,7 +519,7 @@ public final class FridaStore {
 
     /**
      * Builds the per-owner bundle array ({@code [{owner, ownerToken, code}, ...]}) for {@code pkg}
-     * filtered to {@code processName}. Also used by live hot-reload ({@code __reload}).
+     * filtered to {@code processName}.
      */
     public static JSONArray buildOwnerBundle(
             Context context,
@@ -550,10 +576,56 @@ public final class FridaStore {
     }
 
     /**
-     * Builds the complete bidirectional payload for {@code pkg} and {@code processName} using the
-     * target App's real {@code baseDir} (multi-user / HyperOS Dual Apps safe).
+     * Builds a single-owner bundle entry for isolated incremental hot-reload so reloading Script A
+     * never disrupts Script B inside the same target App.
+     *
+     * <p>If {@code ownerScriptId} no longer has a script matching {@code processName}, returns a
+     * tombstone entry ({@code {owner, remove: true}}) so the target App unloads only that owner.</p>
      */
-    public static BuiltPayload buildPayload(Context context, String pkg, String processName, String baseDir) {
+    public static JSONArray buildSingleOwnerBundle(
+            Context context,
+            String ownerScriptId,
+            String pkg,
+            String processName
+    ) {
+        JSONArray arr = new JSONArray();
+        if (ownerScriptId == null || ownerScriptId.trim().isEmpty() || pkg == null || pkg.trim().isEmpty()) {
+            return arr;
+        }
+        String trimmedOwner = ownerScriptId.trim();
+        String trimmedPkg = pkg.trim();
+        String code = getScriptForOwner(context, trimmedOwner, trimmedPkg);
+        boolean matches = false;
+        if (code != null && !code.trim().isEmpty()) {
+            HeaderDirectives dir = parseHeaderDirectives(code);
+            matches = matchesProcess(trimmedPkg, processName, dir.processes);
+        }
+        try {
+            JSONObject item = new JSONObject();
+            item.put("owner", trimmedOwner);
+            if (matches) {
+                item.put("ownerToken", ensureOwnerToken(context, trimmedOwner, trimmedPkg));
+                item.put("code", code);
+            } else {
+                item.put("remove", true);
+            }
+            arr.put(item);
+        } catch (Exception ignored) {
+        }
+        return arr;
+    }
+
+    /**
+     * Builds the complete bidirectional payload for {@code pkg} and {@code processName} using the
+     * target App's real {@code baseDir} and validated {@code ipcSocketPath}.
+     */
+    public static BuiltPayload buildPayload(
+            Context context,
+            String pkg,
+            String processName,
+            String baseDir,
+            String ipcSocketPath
+    ) {
         if (pkg == null || pkg.trim().isEmpty()) return null;
         String trimmedPkg = pkg.trim();
         boolean[] earlyFlag = new boolean[]{false};
@@ -563,7 +635,6 @@ public final class FridaStore {
             return null;
         }
         if (owners.length() == 0) {
-            // Package has scripts configured, just not for this processName (return metadata so main process can still cache processes)
             return new BuiltPayload(null, false, new ArrayList<>(allProcs), 0);
         }
         String bridgeToken = ensureBridgeToken(context, trimmedPkg);
@@ -571,6 +642,7 @@ public final class FridaStore {
                 trimmedPkg,
                 processName,
                 baseDir,
+                ipcSocketPath,
                 bridgeToken,
                 loadBridgeTemplate(context),
                 loadJavaBridge(context),
@@ -605,7 +677,7 @@ public final class FridaStore {
     public static String loadBridgeTemplate(Context context) {
         synchronized (LOCK) {
             if (sBridgeTemplateCache != null) return sBridgeTemplateCache;
-            sBridgeTemplateCache = readAssetUtf8(context, FridaScriptBuilder.ASSET_BRIDGE_TEMPLATE,
+            sBridgeTemplateCache = readAssetUtf8(context, FridaProtocol.ASSET_BRIDGE_TEMPLATE,
                     "// frida_bridge.js asset missing\n");
             return sBridgeTemplateCache;
         }
@@ -615,7 +687,7 @@ public final class FridaStore {
     public static String loadJavaBridge(Context context) {
         synchronized (LOCK) {
             if (sJavaBridgeCache != null) return sJavaBridgeCache;
-            sJavaBridgeCache = readAssetUtf8(context, ASSET_JAVA_BRIDGE,
+            sJavaBridgeCache = readAssetUtf8(context, FridaProtocol.ASSET_JAVA_BRIDGE,
                     "// frida-java-bridge asset missing\n");
             return sJavaBridgeCache;
         }
@@ -639,7 +711,7 @@ public final class FridaStore {
 
     private static String newToken() {
         byte[] bytes = new byte[16];
-        new SecureRandom().nextBytes(bytes);
+        RNG.nextBytes(bytes);
         StringBuilder sb = new StringBuilder(32);
         for (byte b : bytes) sb.append(String.format("%02x", b));
         return sb.toString();

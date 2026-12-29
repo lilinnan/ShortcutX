@@ -12,20 +12,33 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.Process;
+import android.system.Os;
 import android.util.Log;
 
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -35,26 +48,26 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * Runs INSIDE a target App process (injected by LSPosed because the package is in
- * ShortcutX's scope).
+ * Runs INSIDE a target App process (injected by LSPosed when the package is in ShortcutX's scope).
  *
+ * <p>Refactored runtime architecture:</p>
  * <ol>
- *   <li>After {@code Application.attachBaseContext}, synchronously fetches the compiled
- *       bidirectional Frida script from ShortcutX via Binder-authenticated
- *       {@code ContentResolver.call(fetch_frida_script)}, reporting the process's real
- *       {@code filesDir} (multi-user / HyperOS Dual Apps safe) and {@code processName}.</li>
- *   <li>Supports multi-process Apps via {@code // @process} directives (cached locally in
- *       {@code .processes} so non-targeted child processes incur zero IPC overhead, and targeted
- *       child processes get an isolated subdir {@code proc_<suffix>}).</li>
- *   <li>Registers a compiled-Java {@link BroadcastReceiver} on a dedicated {@link HandlerThread}
- *       for {@code FRIDA_CMD} and {@code FRIDA_CALLBACK_REPLY}, atomically writing mailbox files
- *       and ringing the local Unix Domain Socket doorbell ({@code ipc.sock}) to wake the Frida
- *       JS event loop in &lt;1ms without busy polling.</li>
- *   <li>Extracts {@code libfrida-gadget.so} (arm64-v8a) with size+CRC32 verification, writes
- *       config + script, and calls {@code System.load()}.</li>
+ *   <li>Verifies process-level 64-bit ABI ({@link Process#is64Bit()}), preventing crashes in 32-bit
+ *       processes on 64-bit devices.</li>
+ *   <li>Immediately unhooks {@code attachBaseContext} / {@code onCreate} once triggered so zero
+ *       hook overhead remains on subsequent Activity/Service instantiations.</li>
+ *   <li>Requests a one-time, appId-bound script URI from {@link FridaScriptProvider}, validating
+ *       URI scheme &amp; authority and preferring the authentic {@code modulePath} from
+ *       {@code IXposedHookZygoteInit}.</li>
+ *   <li>Hard-links {@code libfrida-gadget.so} from {@code rootDir} into child-process dirs (0 extra
+ *       disk space, falling back to extraction if hard-linking is disallowed).</li>
+ *   <li>Maintains a full-duplex length-prefixed JSON Unix Domain Socket ({@code s.sock}) between
+ *       compiled Java and {@code frida_bridge.js}: zero disk I/O for forward/reverse async IPC,
+ *       strict per-process broadcast filtering, automatic deletion of {@code .script.so} on first
+ *       {@code hello} frame, and safe {@code sun_path} length fallback.</li>
  * </ol>
  *
- * <p>This class must stay self-contained: it is loaded into third-party App processes.</p>
+ * <p>This class must remain self-contained (no references to ShortcutX host-only classes).</p>
  */
 public final class FridaRuntime {
 
@@ -62,40 +75,47 @@ public final class FridaRuntime {
 
     /** Entry inside the ShortcutX APK holding the arm64 Frida Gadget runtime. */
     public static final String GADGET_APK_ENTRY = "lib/arm64-v8a/libfrida-gadget.so";
-    /** Library base name inside the target App's files/shortcutx dir (libfrida-gadget.so / .config.so / .script.so). */
     private static final String LIB_BASE = "libfrida-gadget";
-    private static final String DATA_DIR = FridaScriptBuilder.DATA_DIR_NAME;
-    private static final String EARLY_MARKER = ".early";
-    private static final String PROCESSES_MARKER = ".processes";
+    private static final String DATA_DIR = FridaProtocol.DATA_DIR_NAME;
+    private static final String EARLY_MARKER = FridaProtocol.EARLY_MARKER;
+    private static final String PROCESSES_MARKER = FridaProtocol.PROCESSES_MARKER;
     private static final String GADGET_META_FILE = LIB_BASE + ".so.meta";
-    private static final long FETCH_TIMEOUT_MS = 3500;
-    private static final long READY_TIMEOUT_MS = 1800;
+    private static final long FETCH_TIMEOUT_MS = 3500L;
+    private static final long READY_TIMEOUT_MS = 1800L;
     private static final long MAX_BRIDGE_LOG_BYTES = 512 * 1024;
+    private static final long FALLBACK_INBOX_CHECK_MS = 1500L;
 
-    private static final java.util.concurrent.atomic.AtomicBoolean sStarted =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile String sModulePath;
+    private static final AtomicBoolean sStarted = new AtomicBoolean(false);
     private static volatile HandlerThread sIpcThread;
     private static volatile BroadcastReceiver sIpcReceiver;
 
     private FridaRuntime() {
     }
 
+    /** Called from {@code MainHook.initZygote} to capture the authentic ShortcutX APK path. */
+    public static void setModulePath(String path) {
+        if (path != null && !path.isEmpty()) {
+            sModulePath = path;
+        }
+    }
+
     public static void onPackageLoaded(final XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             if (lpparam == null) return;
             final String pkg = lpparam.packageName;
-            if (pkg == null || "android".equals(pkg)
-                    || FridaScriptBuilder.SHORTCUTX_PACKAGE.equals(pkg)) {
+            if (pkg == null || "android".equals(pkg) || FridaProtocol.SHORTCUTX_PACKAGE.equals(pkg)) {
                 return;
             }
-            final String processName = (lpparam.processName == null || lpparam.processName.isEmpty())
-                    ? pkg : lpparam.processName;
+            // Check CURRENT process bitness (not device primary ABI!)
+            if (!Process.is64Bit()) {
+                return;
+            }
+
+            final String processName = FridaProtocol.normalizeProcessName(pkg, lpparam.processName);
             final boolean isMainProcess = pkg.equals(processName);
-            if (!isMainProcess && !lpparam.isFirstApplication) {
-                // Non-main process: still allow if `.processes` explicitly targets it (checked after attachBaseContext)
-                if (!processName.startsWith(pkg + ":")) {
-                    return;
-                }
+            if (!isMainProcess && !lpparam.isFirstApplication && !processName.startsWith(pkg + ":")) {
+                return;
             }
 
             String appClassName = (lpparam.appInfo != null && lpparam.appInfo.className != null
@@ -107,17 +127,22 @@ public final class FridaRuntime {
             }
             if (appClass == null) return;
 
-            final java.util.concurrent.CountDownLatch ready =
-                    new java.util.concurrent.CountDownLatch(1);
+            final CountDownLatch ready = new CountDownLatch(1);
+            final AtomicReference<XC_MethodHook.Unhook> attachUnhookRef = new AtomicReference<>();
+            final AtomicReference<XC_MethodHook.Unhook> createUnhookRef = new AtomicReference<>();
 
-            hookMethodInHierarchy(appClass, "attachBaseContext", new Class<?>[]{Context.class},
+            XC_MethodHook.Unhook attachUnhook = hookMethodInHierarchy(
+                    appClass, "attachBaseContext", new Class<?>[]{Context.class},
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             if (!(param.thisObject instanceof android.app.Application)) return;
                             final Context self = (Context) param.thisObject;
                             if (self == null) return;
+                            unhookQuietly(attachUnhookRef.getAndSet(null));
                             if (!isMainProcess && !isChildProcessAllowedLocally(self, pkg, processName)) {
+                                ready.countDown();
+                                unhookQuietly(createUnhookRef.getAndSet(null));
                                 return;
                             }
                             if (sStarted.compareAndSet(false, true)) {
@@ -130,31 +155,41 @@ public final class FridaRuntime {
                             }
                         }
                     });
+            attachUnhookRef.set(attachUnhook);
 
-            hookMethodInHierarchy(appClass, "onCreate", new Class<?>[]{},
+            XC_MethodHook.Unhook createUnhook = hookMethodInHierarchy(
+                    appClass, "onCreate", new Class<?>[]{},
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (!(param.thisObject instanceof android.app.Application)) return;
-                            // Non-blocking by default (0ms launch overhead); only wait before onCreate
-                            // when a script explicitly opted into `// @early` (cached as .early marker).
+                            unhookQuietly(createUnhookRef.getAndSet(null));
                             try {
                                 Context self = (Context) param.thisObject;
                                 File earlyFlag = new File(new File(self.getFilesDir(), DATA_DIR), EARLY_MARKER);
                                 if (!earlyFlag.exists()) return;
-                                ready.await(READY_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                                ready.await(READY_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                             } catch (InterruptedException e) {
                                 Thread.currentThread().interrupt();
                             } catch (Throwable ignored) {
                             }
                         }
                     });
+            createUnhookRef.set(createUnhook);
         } catch (Throwable t) {
             XposedBridge.log(TAG + "onPackageLoaded error: " + t);
         }
     }
 
-    /** Zero-IPC local check for child processes against `.processes` marker cached by the main process. */
+    private static void unhookQuietly(XC_MethodHook.Unhook unhook) {
+        if (unhook != null) {
+            try {
+                unhook.unhook();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static boolean isChildProcessAllowedLocally(Context context, String pkg, String processName) {
         try {
             File marker = new File(new File(context.getFilesDir(), DATA_DIR), PROCESSES_MARKER);
@@ -182,15 +217,41 @@ public final class FridaRuntime {
         return new File(root, "proc_" + safe);
     }
 
-    /** Resolve a method declared on the class or any superclass, then hook it. */
-    private static void hookMethodInHierarchy(Class<?> clazz, String name, Class<?>[] params,
-                                              XC_MethodHook hook) throws NoSuchMethodException {
+    /**
+     * Resolves a Unix Domain Socket path guaranteed to stay within Linux {@code sockaddr_un.sun_path}
+     * (108 bytes). Uses {@code <dataDir>/s.sock} normally, falling back to a short hashed path under
+     * {@code cacheDir} if the package/process path is unusually long (e.g. Dual Apps + long suffix).
+     */
+    private static File resolveSafeSocketFile(Context context, File dataDir, String processName) {
+        File preferred = new File(dataDir, FridaProtocol.IPC_SOCKET_NAME);
+        if (preferred.getAbsolutePath().getBytes(StandardCharsets.UTF_8).length
+                <= FridaProtocol.MAX_UNIX_SOCKET_PATH_BYTES) {
+            return preferred;
+        }
+        String hash = shortHash8(processName);
+        File fallback = new File(context.getCacheDir(), "sx_" + hash + ".sock");
+        return fallback;
+    }
+
+    private static String shortHash8(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] dig = md.digest((input == null ? "" : input).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(8);
+            for (int i = 0; i < 4; i++) sb.append(String.format("%02x", dig[i]));
+            return sb.toString();
+        } catch (Throwable t) {
+            return Integer.toHexString((input == null ? 0 : input.hashCode()) & 0x7fffffff);
+        }
+    }
+
+    private static XC_MethodHook.Unhook hookMethodInHierarchy(
+            Class<?> clazz, String name, Class<?>[] params, XC_MethodHook hook) throws NoSuchMethodException {
         Class<?> c = clazz;
         while (c != null) {
             try {
                 java.lang.reflect.Method m = c.getDeclaredMethod(name, params);
-                XposedBridge.hookMethod(m, hook);
-                return;
+                return XposedBridge.hookMethod(m, hook);
             } catch (NoSuchMethodException e) {
                 c = c.getSuperclass();
             }
@@ -199,14 +260,15 @@ public final class FridaRuntime {
     }
 
     private static void startInjector(final Context context, final String pkg, final String processName,
-                                      final boolean isMainProcess,
-                                      final java.util.concurrent.CountDownLatch ready) {
+                                      final boolean isMainProcess, final CountDownLatch ready) {
         Thread t = new Thread(() -> {
             try {
                 File rootDir = new File(context.getFilesDir(), DATA_DIR);
                 File dataDir = resolveProcessDataDir(context, pkg, processName, isMainProcess);
+                File socketFile = resolveSafeSocketFile(context, dataDir, processName);
 
-                Bundle reply = requestScriptViaBroadcast(context, pkg, processName, dataDir.getAbsolutePath());
+                Bundle reply = requestScriptViaBroadcast(
+                        context, pkg, processName, dataDir.getAbsolutePath(), socketFile.getAbsolutePath());
                 if (reply == null) {
                     return;
                 }
@@ -228,19 +290,25 @@ public final class FridaRuntime {
                     }
                     return;
                 }
-                String scriptUri = reply.getString("scriptUri");
+
+                String scriptUriStr = reply.getString("scriptUri");
                 String bridgeToken = reply.getString("token");
-                String moduleApk = reply.getString("moduleApk");
                 String expectedGadgetMeta = reply.getString("gadgetMeta");
-                if (scriptUri == null || scriptUri.isEmpty()
-                        || moduleApk == null || bridgeToken == null || bridgeToken.isEmpty()) {
-                    Log.w(TAG, pkg + " missing scriptUri or token");
+                String moduleApk = (sModulePath != null && !sModulePath.isEmpty())
+                        ? sModulePath : reply.getString("moduleApk");
+                if (scriptUriStr == null || scriptUriStr.isEmpty()
+                        || moduleApk == null || moduleApk.isEmpty()
+                        || bridgeToken == null || bridgeToken.isEmpty()) {
+                    Log.w(TAG, pkg + " missing scriptUri, moduleApk, or token");
                     return;
                 }
-                if (!"arm64-v8a".equalsIgnoreCase(Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "")) {
-                    Log.w(TAG, "unsupported ABI, Frida runtime is arm64-v8a only");
+                Uri scriptUri = Uri.parse(scriptUriStr);
+                if (!"content".equals(scriptUri.getScheme())
+                        || !FridaProtocol.FRIDA_PROVIDER_AUTHORITY.equals(scriptUri.getAuthority())) {
+                    Log.w(TAG, pkg + " rejected untrusted scriptUri: " + scriptUriStr);
                     return;
                 }
+
                 if (!rootDir.exists() && !rootDir.mkdirs()) {
                     Log.e(TAG, pkg + " cannot create " + rootDir);
                     return;
@@ -249,68 +317,51 @@ public final class FridaRuntime {
                     Log.e(TAG, pkg + " cannot create " + dataDir);
                     return;
                 }
+
                 boolean early = reply.getBoolean("early", false);
                 if (isMainProcess) {
                     updateEarlyMarker(rootDir, early);
                 }
-                File inboxDir = ensureCleanSubdir(dataDir, FridaScriptBuilder.SUBDIR_INBOX);
-                File outboxDir = ensureCleanSubdir(dataDir, FridaScriptBuilder.SUBDIR_OUTBOX);
-                File cbInboxDir = ensureCleanSubdir(dataDir, FridaScriptBuilder.SUBDIR_CB_INBOX);
-                File storeDir = ensurePersistentSubdir(dataDir, FridaScriptBuilder.SUBDIR_STORE);
+
+                File inboxDir = ensureCleanSubdir(dataDir, FridaProtocol.SUBDIR_INBOX);
+                File outboxDir = ensureCleanSubdir(dataDir, FridaProtocol.SUBDIR_OUTBOX);
+                File cbInboxDir = ensureCleanSubdir(dataDir, FridaProtocol.SUBDIR_CB_INBOX);
+                File storeDir = ensurePersistentSubdir(dataDir, FridaProtocol.SUBDIR_STORE);
                 if (inboxDir == null || outboxDir == null || cbInboxDir == null || storeDir == null) {
                     Log.e(TAG, pkg + " cannot prepare runtime subdirs under " + dataDir);
                     return;
                 }
-                trimBridgeLog(new File(dataDir, "bridge.log"));
+                File bridgeLogFile = new File(dataDir, "bridge.log");
+                trimBridgeLog(bridgeLogFile);
 
-                File ipcSocketFile = new File(dataDir, FridaScriptBuilder.IPC_SOCKET_NAME);
-                // Register compiled-Java IPC receiver BEFORE loading gadget so no early messages are missed.
-                registerIpcReceiver(context, pkg, bridgeToken, inboxDir, cbInboxDir, ipcSocketFile);
+                // Extract Gadget once in rootDir; hard-link into child process dataDir to avoid 40MB duplication.
+                File rootLib = new File(rootDir, LIB_BASE + ".so");
+                extractGadget(moduleApk, rootLib, expectedGadgetMeta);
+                File loadLib = isMainProcess ? rootLib : prepareProcessGadgetLink(rootLib, new File(dataDir, LIB_BASE + ".so"));
 
-                // Share the extracted libfrida-gadget.so binary in rootDir across processes, while keeping
-                // config + script per-process in dataDir.
-                File lib = new File(dataDir, LIB_BASE + ".so");
-                extractGadget(moduleApk, lib, expectedGadgetMeta);
                 writeAtomic(new File(dataDir, LIB_BASE + ".config.so"),
                         FridaScriptBuilder.buildGadgetConfigJson(LIB_BASE).getBytes(StandardCharsets.UTF_8));
-                File scriptTarget = new File(dataDir, LIB_BASE + ".script.so");
-                try (InputStream in = context.getContentResolver().openInputStream(Uri.parse(scriptUri))) {
-                    if (in == null) {
-                        throw new IllegalStateException("openInputStream returned null for " + scriptUri);
-                    }
-                    File tmp = new File(scriptTarget.getAbsolutePath() + ".tmp");
-                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                        byte[] buf = new byte[32 * 1024];
-                        int n;
-                        while ((n = in.read(buf)) >= 0) {
-                            fos.write(buf, 0, n);
-                        }
-                        fos.flush();
-                    }
-                    if (!tmp.renameTo(scriptTarget)) {
-                        if (scriptTarget.exists()) //noinspection ResultOfMethodCallIgnored
-                            scriptTarget.delete();
-                        //noinspection ResultOfMethodCallIgnored
-                        tmp.renameTo(scriptTarget);
-                    }
-                }
-                // Defer the heavy 40MB libfrida-gadget.so load until the main Looper goes idle
-                // (after first Activity frame) unless `// @early` is set, preventing CPU/IO/ART
-                // contention during cold startup.
+
+                final File scriptTarget = new File(dataDir, LIB_BASE + ".script.so");
+                downloadScriptToFile(context, scriptUri, scriptTarget);
+
+                // Set up full-duplex framed Unix socket bridge + process-filtered BroadcastReceiver
+                final SocketBridge bridge = new SocketBridge(
+                        context, pkg, processName, bridgeToken,
+                        socketFile, inboxDir, outboxDir, cbInboxDir, bridgeLogFile, scriptTarget);
+                bridge.registerBroadcastReceiver();
+
                 if (!early) {
                     waitForFirstFrameIdle(1200);
                 }
-                System.load(lib.getAbsolutePath());
+                System.load(loadLib.getAbsolutePath());
                 XposedBridge.log(TAG + "frida gadget loaded in " + pkg + " (" + processName + ")");
+                bridge.startSocketLoop();
                 ready.countDown();
-                // Keep this loader thread alive: the Gadget runtime schedules its JS timers /
-                // callbacks relative to the thread that loaded it, so it must not die here.
-                while (true) {
-                    try {
-                        Thread.sleep(60_000L);
-                    } catch (InterruptedException ie) {
-                        return;
-                    }
+
+                // Park cleanly without periodic wakeups; keeps loader thread alive for Gadget.
+                while (!Thread.currentThread().isInterrupted()) {
+                    LockSupport.park();
                 }
             } catch (Throwable e) {
                 XposedBridge.log(TAG + "inject failed for " + pkg + " (" + processName + "): " + e);
@@ -324,23 +375,84 @@ public final class FridaRuntime {
     }
 
     /**
-     * Requests a single-use, appId-bound script URI from ShortcutX via explicit broadcast.
-     * Explicit broadcast works across Android 11+ Package Visibility restrictions without requiring
-     * {@code <queries>} in the target App's manifest, and the reply carries
-     * {@code FLAG_GRANT_READ_URI_PERMISSION} which grants temporary visibility for {@code openInputStream}.
+     * Creates a hard link from {@code rootLib} into a child process directory (0 extra bytes on disk,
+     * while preserving {@code proc_<suffix>/libfrida-gadget.so} path so Gadget reads the child's
+     * {@code .config.so}). Falls back to file copy if hard-linking is disallowed.
      */
+    private static File prepareProcessGadgetLink(File rootLib, File procLib) throws Exception {
+        if (procLib.isFile() && procLib.length() == rootLib.length()) {
+            try {
+                if (Os.stat(rootLib.getAbsolutePath()).st_ino == Os.stat(procLib.getAbsolutePath()).st_ino) {
+                    return procLib;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (procLib.exists()) //noinspection ResultOfMethodCallIgnored
+            procLib.delete();
+        try {
+            Os.link(rootLib.getAbsolutePath(), procLib.getAbsolutePath());
+            return procLib;
+        } catch (Throwable linkErr) {
+            Log.w(TAG, "Os.link failed (" + linkErr.getMessage() + "), copying gadget to " + procLib);
+            File tmp = new File(procLib.getParentFile(), procLib.getName() + ".tmp");
+            try (InputStream in = new FileInputStream(rootLib);
+                 OutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[128 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.flush();
+            }
+            if (!tmp.renameTo(procLib)) {
+                if (procLib.exists()) //noinspection ResultOfMethodCallIgnored
+                    procLib.delete();
+                if (!tmp.renameTo(procLib)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    throw new IllegalStateException("无法写入 " + procLib);
+                }
+            }
+            return procLib;
+        }
+    }
+
+    private static void downloadScriptToFile(Context context, Uri scriptUri, File scriptTarget) throws Exception {
+        try (InputStream in = context.getContentResolver().openInputStream(scriptUri)) {
+            if (in == null) {
+                throw new IllegalStateException("openInputStream returned null for " + scriptUri);
+            }
+            File tmp = new File(scriptTarget.getAbsolutePath() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[32 * 1024];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    fos.write(buf, 0, n);
+                }
+                fos.flush();
+            }
+            if (!tmp.renameTo(scriptTarget)) {
+                if (scriptTarget.exists()) //noinspection ResultOfMethodCallIgnored
+                    scriptTarget.delete();
+                //noinspection ResultOfMethodCallIgnored
+                tmp.renameTo(scriptTarget);
+            }
+        }
+    }
+
     private static Bundle requestScriptViaBroadcast(
             final Context context,
             final String pkg,
             final String processName,
-            final String dataDirPath
+            final String dataDirPath,
+            final String socketPath
     ) {
-        Looper.prepare();
-        final Looper looper = Looper.myLooper();
-        final Handler handler = new Handler(looper);
+        HandlerThread ht = new HandlerThread("shortcutx-frida-boot");
+        ht.setDaemon(true);
+        ht.start();
+        final Handler handler = new Handler(ht.getLooper());
         final String reqId = randomId();
-        final java.util.concurrent.atomic.AtomicReference<Bundle> holder =
-                new java.util.concurrent.atomic.AtomicReference<>();
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<Bundle> holder = new AtomicReference<>();
 
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
@@ -349,11 +461,11 @@ public final class FridaRuntime {
                 if (reqId.equals(i.getStringExtra("reqId")) && pkg.equals(i.getStringExtra("pkg"))) {
                     Bundle extras = i.getExtras();
                     if (extras != null) holder.set(new Bundle(extras));
-                    if (looper != null) looper.quit();
+                    latch.countDown();
                 }
             }
         };
-        IntentFilter filter = new IntentFilter(FridaScriptBuilder.ACTION_SCRIPT);
+        IntentFilter filter = new IntentFilter(FridaProtocol.ACTION_SCRIPT);
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 context.registerReceiver(receiver, filter, null, handler, Context.RECEIVER_EXPORTED);
@@ -362,32 +474,465 @@ public final class FridaRuntime {
             }
         } catch (Throwable t) {
             Log.e(TAG, "registerReceiver failed in " + pkg, t);
+            ht.quitSafely();
             return null;
         }
         try {
-            handler.postDelayed(() -> {
-                if (looper != null) looper.quit();
-            }, FETCH_TIMEOUT_MS);
-            Intent need = new Intent(FridaScriptBuilder.ACTION_NEED_SCRIPT);
-            need.setPackage(FridaScriptBuilder.SHORTCUTX_PACKAGE);
+            Intent need = new Intent(FridaProtocol.ACTION_NEED_SCRIPT);
+            need.setPackage(FridaProtocol.SHORTCUTX_PACKAGE);
             need.putExtra("pkg", pkg);
             need.putExtra("processName", processName);
             need.putExtra("dataDir", dataDirPath);
+            need.putExtra("socketPath", socketPath);
             need.putExtra("reqId", reqId);
             need.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             context.sendBroadcast(need);
-            Looper.loop();
+            latch.await(FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         } finally {
             try {
                 context.unregisterReceiver(receiver);
             } catch (Throwable ignored) {
             }
+            ht.quitSafely();
+        }
+        return holder.get();
+    }
+
+    /**
+     * Full-duplex framed Unix Domain Socket bridge inside the target App process.
+     *
+     * <p>Java &harr; JS messages travel over {@code s.sock} as {@code [uint32BE len][UTF-8 JSON]}
+     * with zero disk I/O and zero {@code Java.perform} broadcast overhead on the JS side.</p>
+     */
+    private static final class SocketBridge {
+        private final Context mAppCtx;
+        private final String mPkg;
+        private final String mProcessName;
+        private final String mBridgeToken;
+        private final File mSocketFile;
+        private final File mInboxDir;
+        private final File mOutboxDir;
+        private final File mCbInboxDir;
+        private final File mBridgeLogFile;
+        private final File mScriptFile;
+        private final LinkedBlockingQueue<String> mOutbound = new LinkedBlockingQueue<>(512);
+        private final AtomicBoolean mScriptDeleted = new AtomicBoolean(false);
+        private volatile Handler mIpcHandler;
+
+        SocketBridge(Context context, String pkg, String processName, String bridgeToken,
+                     File socketFile, File inboxDir, File outboxDir, File cbInboxDir,
+                     File bridgeLogFile, File scriptFile) {
+            Context app = context.getApplicationContext();
+            this.mAppCtx = app != null ? app : context;
+            this.mPkg = pkg;
+            this.mProcessName = processName;
+            this.mBridgeToken = bridgeToken;
+            this.mSocketFile = socketFile;
+            this.mInboxDir = inboxDir;
+            this.mOutboxDir = outboxDir;
+            this.mCbInboxDir = cbInboxDir;
+            this.mBridgeLogFile = bridgeLogFile;
+            this.mScriptFile = scriptFile;
+        }
+
+        void registerBroadcastReceiver() {
             try {
-                if (looper != null) looper.quit();
+                HandlerThread ht = new HandlerThread("shortcutx-frida-ipc");
+                ht.setDaemon(true);
+                ht.start();
+                sIpcThread = ht;
+                mIpcHandler = new Handler(ht.getLooper());
+
+                BroadcastReceiver recv = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context c, Intent intent) {
+                        if (intent == null || intent.getAction() == null) return;
+                        try {
+                            String tok = intent.getStringExtra("token");
+                            if (!FridaProtocol.tokenEquals(mBridgeToken, tok)) return;
+                            // Strict per-process filtering: ignore broadcasts meant for sibling processes
+                            String targetProc = FridaProtocol.normalizeProcessName(mPkg, intent.getStringExtra("process"));
+                            if (!mProcessName.equals(targetProc)) return;
+
+                            String action = intent.getAction();
+                            boolean doorbellOnly = intent.getBooleanExtra("doorbell", false);
+                            if (FridaProtocol.ACTION_CMD.equals(action)) {
+                                if (doorbellOnly) {
+                                    drainFallbackInbox();
+                                    return;
+                                }
+                                String id = FridaProtocol.sanitizeId(intent.getStringExtra("id"));
+                                if (id == null) return;
+                                JSONObject frame = new JSONObject();
+                                frame.put("type", "cmd");
+                                frame.put("id", id);
+                                frame.put("owner", FridaProtocol.safeTrim(intent.getStringExtra("owner")));
+                                frame.put("method", FridaProtocol.safeTrim(intent.getStringExtra("method")));
+                                String argsJson = intent.getStringExtra("args");
+                                frame.put("argsJson", argsJson == null ? "[]" : argsJson);
+                                enqueueToJs(frame.toString());
+                            } else if (FridaProtocol.ACTION_CALLBACK_REPLY.equals(action)) {
+                                if (doorbellOnly) {
+                                    drainFallbackCbInbox();
+                                    return;
+                                }
+                                String callId = FridaProtocol.sanitizeId(intent.getStringExtra("callId"));
+                                String resp = intent.getStringExtra("resp");
+                                if (callId == null || resp == null) return;
+                                boolean sync = intent.getBooleanExtra("sync", false) || callId.startsWith("cbs_");
+                                if (sync) {
+                                    // sx.callSync blocks on a target thread: deliver via atomic file
+                                    writeAtomic(new File(mCbInboxDir, "reply_" + callId + ".json"),
+                                            resp.getBytes(StandardCharsets.UTF_8), ".br.tmp");
+                                } else {
+                                    JSONObject frame = new JSONObject();
+                                    frame.put("type", "cb_reply");
+                                    frame.put("callId", callId);
+                                    frame.put("resp", resp);
+                                    enqueueToJs(frame.toString());
+                                }
+                            }
+                        } catch (Throwable t) {
+                            Log.w(TAG, mProcessName + " ipc onReceive error: " + t.getMessage());
+                        }
+                    }
+                };
+                sIpcReceiver = recv;
+
+                IntentFilter filter = new IntentFilter();
+                filter.addAction(FridaProtocol.ACTION_CMD);
+                filter.addAction(FridaProtocol.ACTION_CALLBACK_REPLY);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    mAppCtx.registerReceiver(recv, filter, null, mIpcHandler, Context.RECEIVER_EXPORTED);
+                } else {
+                    mAppCtx.registerReceiver(recv, filter, null, mIpcHandler);
+                }
+
+                // Low-frequency fallback check in case a Root-written inbox file arrived while frozen
+                scheduleFallbackInboxCheck();
+            } catch (Throwable t) {
+                Log.e(TAG, mProcessName + " registerBroadcastReceiver failed: " + t.getMessage());
+            }
+        }
+
+        private void scheduleFallbackInboxCheck() {
+            Handler h = mIpcHandler;
+            if (h == null) return;
+            h.postDelayed(() -> {
+                try {
+                    drainFallbackInbox();
+                } catch (Throwable ignored) {
+                } finally {
+                    scheduleFallbackInboxCheck();
+                }
+            }, FALLBACK_INBOX_CHECK_MS);
+        }
+
+        private void enqueueToJs(String json) {
+            if (!mOutbound.offer(json)) {
+                mOutbound.poll();
+                mOutbound.offer(json);
+            }
+        }
+
+        private void drainFallbackInbox() {
+            File[] files = mInboxDir.listFiles();
+            if (files == null || files.length == 0) return;
+            Arrays.sort(files);
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String name = f.getName();
+                if (!name.startsWith("cmd_") || !name.endsWith(".json")) continue;
+                String raw = readSmallOrLargeUtf8(f);
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+                if (raw == null || raw.isEmpty()) continue;
+                try {
+                    JSONObject req = new JSONObject(raw);
+                    if (!FridaProtocol.tokenEquals(mBridgeToken, req.optString("token", ""))) continue;
+                    String targetProc = FridaProtocol.normalizeProcessName(mPkg, req.optString("process", mProcessName));
+                    if (!mProcessName.equals(targetProc)) continue;
+                    String id = FridaProtocol.sanitizeId(req.optString("id", ""));
+                    if (id == null) continue;
+                    JSONObject frame = new JSONObject();
+                    frame.put("type", "cmd");
+                    frame.put("id", id);
+                    frame.put("owner", req.optString("owner", ""));
+                    frame.put("method", req.optString("method", ""));
+                    frame.put("argsJson", req.optString("argsJson", "[]"));
+                    enqueueToJs(frame.toString());
+                } catch (Throwable t) {
+                    Log.w(TAG, mProcessName + " fallback cmd parse error: " + t.getMessage());
+                }
+            }
+        }
+
+        private void drainFallbackCbInbox() {
+            File[] files = mCbInboxDir.listFiles();
+            if (files == null || files.length == 0) return;
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String name = f.getName();
+                if (!name.startsWith("reply_") || !name.endsWith(".json")) continue;
+                String callId = name.substring("reply_".length(), name.length() - ".json".length());
+                // Leave sync replies (cbs_*) on disk for sx.callSync to pick up
+                if (callId.startsWith("cbs_")) continue;
+                String raw = readSmallOrLargeUtf8(f);
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+                if (raw == null || raw.isEmpty()) continue;
+                try {
+                    JSONObject frame = new JSONObject();
+                    frame.put("type", "cb_reply");
+                    frame.put("callId", callId);
+                    frame.put("resp", raw);
+                    enqueueToJs(frame.toString());
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        void startSocketLoop() {
+            Thread loop = new Thread(this::runSocketLoop, "shortcutx-frida-sock");
+            loop.setDaemon(true);
+            loop.start();
+        }
+
+        private void runSocketLoop() {
+            long backoffMs = 25L;
+            while (!Thread.currentThread().isInterrupted()) {
+                LocalSocket sock = null;
+                Thread writerThread = null;
+                try {
+                    if (!mSocketFile.exists()) {
+                        Thread.sleep(backoffMs);
+                        backoffMs = Math.min(300L, backoffMs + 25L);
+                        continue;
+                    }
+                    sock = new LocalSocket();
+                    sock.connect(new LocalSocketAddress(
+                            mSocketFile.getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
+                    backoffMs = 25L;
+                    drainFallbackInbox();
+
+                    final LocalSocket activeSock = sock;
+                    final DataOutputStream dos = new DataOutputStream(activeSock.getOutputStream());
+                    final DataInputStream dis = new DataInputStream(activeSock.getInputStream());
+
+                    writerThread = new Thread(() -> {
+                        try {
+                            while (!Thread.currentThread().isInterrupted()) {
+                                String msg = mOutbound.take();
+                                byte[] bytes = msg.getBytes(StandardCharsets.UTF_8);
+                                if (bytes.length > FridaProtocol.MAX_SOCKET_FRAME_BYTES) continue;
+                                synchronized (dos) {
+                                    dos.writeInt(bytes.length);
+                                    dos.write(bytes);
+                                    dos.flush();
+                                }
+                            }
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                        } catch (Throwable writeErr) {
+                            closeQuietly(activeSock);
+                        }
+                    }, "shortcutx-frida-sock-tx");
+                    writerThread.setDaemon(true);
+                    writerThread.start();
+
+                    while (!Thread.currentThread().isInterrupted()) {
+                        int len = dis.readInt();
+                        if (len <= 0 || len > FridaProtocol.MAX_SOCKET_FRAME_BYTES) {
+                            throw new IOException("invalid frame length: " + len);
+                        }
+                        byte[] payload = new byte[len];
+                        dis.readFully(payload);
+                        handleJsFrame(new String(payload, StandardCharsets.UTF_8));
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (EOFException eof) {
+                    // Gadget socket closed/restarted; reconnect shortly
+                } catch (Throwable t) {
+                    try {
+                        Thread.sleep(backoffMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    backoffMs = Math.min(500L, backoffMs * 2L);
+                } finally {
+                    if (writerThread != null) writerThread.interrupt();
+                    closeQuietly(sock);
+                }
+            }
+        }
+
+        private void handleJsFrame(String rawJson) {
+            try {
+                JSONObject msg = new JSONObject(rawJson);
+                String type = msg.optString("type", "");
+                if ("ack".equals(type)) {
+                    String id = msg.optString("id", "");
+                    if (id.isEmpty()) return;
+                    Intent i = newShortcutxIntent(FridaProtocol.ACTION_REPLY);
+                    i.putExtra("id", id);
+                    i.putExtra("ack", true);
+                    mAppCtx.sendBroadcast(i);
+                } else if ("reply".equals(type)) {
+                    String id = msg.optString("id", "");
+                    String resp = msg.optString("resp", "");
+                    if (id.isEmpty()) return;
+                    sendReplyToHost(id, resp);
+                } else if ("event".equals(type)) {
+                    String eventType = msg.optString("eventType", "");
+                    String data = msg.optString("data", "");
+                    if ("hello".equals(eventType)) {
+                        deleteScriptOnceLoaded();
+                    }
+                    Intent i = newShortcutxIntent(FridaProtocol.ACTION_EVENT);
+                    i.putExtra("type", eventType);
+                    i.putExtra("data", data);
+                    mAppCtx.sendBroadcast(i);
+                } else if ("callback".equals(type)) {
+                    sendCallbackToHost(msg);
+                } else if ("log".equals(type)) {
+                    String text = msg.optString("text", "");
+                    appendBridgeLog(text);
+                    Log.i("ShortcutX-Frida", mProcessName + ": " + text);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, mProcessName + " handleJsFrame error: " + t.getMessage());
+            }
+        }
+
+        private void deleteScriptOnceLoaded() {
+            if (mScriptDeleted.compareAndSet(false, true)) {
+                try {
+                    if (mScriptFile != null && mScriptFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        mScriptFile.delete();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        private void sendReplyToHost(String id, String resp) {
+            if (resp.length() > FridaProtocol.INLINE_PAYLOAD_LIMIT) {
+                String fileName = "reply_" + id + ".json";
+                try {
+                    writeAtomic(new File(mOutboxDir, fileName),
+                            resp.getBytes(StandardCharsets.UTF_8), ".out.tmp");
+                    Intent i = newShortcutxIntent(FridaProtocol.ACTION_REPLY);
+                    i.putExtra("id", id);
+                    i.putExtra("replyFile", fileName);
+                    mAppCtx.sendBroadcast(i);
+                } catch (Throwable t) {
+                    Log.w(TAG, mProcessName + " large reply write failed: " + t.getMessage());
+                }
+            } else {
+                try {
+                    Intent i = newShortcutxIntent(FridaProtocol.ACTION_REPLY);
+                    i.putExtra("id", id);
+                    i.putExtra("resp", resp);
+                    mAppCtx.sendBroadcast(i);
+                } catch (Throwable t) {
+                    try {
+                        writeAtomic(new File(mOutboxDir, "reply_" + id + ".json"),
+                                resp.getBytes(StandardCharsets.UTF_8), ".out.tmp");
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            pruneOldOutboxFiles();
+        }
+
+        private void sendCallbackToHost(JSONObject msg) {
+            String owner = msg.optString("owner", "");
+            String ownerToken = msg.optString("ownerToken", "");
+            String mode = msg.optString("mode", "emit");
+            boolean sync = msg.optBoolean("sync", false);
+            String action = msg.optString("action", "");
+            String callId = msg.optString("callId", "");
+            int timeoutMs = msg.optInt("timeoutMs", 0);
+            String argsJson = msg.optString("argsJson", "[]");
+
+            Intent i = newShortcutxIntent(FridaProtocol.ACTION_CALLBACK);
+            i.putExtra("owner", owner);
+            i.putExtra("ownerToken", ownerToken);
+            i.putExtra("mode", mode);
+            i.putExtra("sync", sync);
+            i.putExtra("action", action);
+            i.putExtra("callId", callId);
+            i.putExtra("timeoutMs", timeoutMs);
+
+            if (argsJson.length() > FridaProtocol.INLINE_PAYLOAD_LIMIT) {
+                String fileName = "cb_" + (callId.isEmpty() ? randomId() : callId) + ".json";
+                try {
+                    writeAtomic(new File(mOutboxDir, fileName),
+                            argsJson.getBytes(StandardCharsets.UTF_8), ".cb.tmp");
+                    i.putExtra("payloadFile", fileName);
+                } catch (Throwable t) {
+                    Log.w(TAG, mProcessName + " large callback write failed: " + t.getMessage());
+                    return;
+                }
+            } else {
+                i.putExtra("args", argsJson);
+            }
+            try {
+                mAppCtx.sendBroadcast(i);
+            } catch (Throwable t) {
+                Log.w(TAG, mProcessName + " sendCallback broadcast failed: " + t.getMessage());
+            }
+        }
+
+        private Intent newShortcutxIntent(String action) {
+            Intent i = new Intent(action);
+            i.setPackage(FridaProtocol.SHORTCUTX_PACKAGE);
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            i.putExtra("pkg", mPkg);
+            i.putExtra("process", mProcessName);
+            i.putExtra("token", mBridgeToken);
+            return i;
+        }
+
+        private void appendBridgeLog(String text) {
+            try {
+                trimBridgeLog(mBridgeLogFile);
+                try (FileOutputStream fos = new FileOutputStream(mBridgeLogFile, true)) {
+                    fos.write(("[log] " + text + "\n").getBytes(StandardCharsets.UTF_8));
+                }
             } catch (Throwable ignored) {
             }
         }
-        return holder.get();
+
+        private void pruneOldOutboxFiles() {
+            try {
+                File[] files = mOutboxDir.listFiles();
+                if (files == null || files.length <= 32) return;
+                long cutoff = System.currentTimeMillis() - 60_000L;
+                for (File f : files) {
+                    if (f.isFile() && f.lastModified() < cutoff) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private static void closeQuietly(LocalSocket sock) {
+            if (sock != null) {
+                try {
+                    sock.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     private static String randomId() {
@@ -396,102 +941,6 @@ public final class FridaRuntime {
         StringBuilder sb = new StringBuilder(16);
         for (byte b : bytes) sb.append(String.format("%02x", b));
         return sb.toString();
-    }
-
-    /**
-     * Registers a pure-Java BroadcastReceiver on a dedicated background HandlerThread to receive
-     * {@code FRIDA_CMD} and {@code FRIDA_CALLBACK_REPLY}, drop them atomically into mailbox dirs,
-     * and ring the local Unix Domain Socket doorbell ({@code ipc.sock}) to wake the Frida JS loop
-     * in &lt;1ms without busy polling.
-     */
-    private static void registerIpcReceiver(
-            final Context context,
-            final String pkg,
-            final String bridgeToken,
-            final File inboxDir,
-            final File cbInboxDir,
-            final File ipcSocketFile
-    ) {
-        try {
-            HandlerThread ht = new HandlerThread("shortcutx-frida-ipc");
-            ht.setDaemon(true);
-            ht.start();
-            sIpcThread = ht;
-            Handler ipcHandler = new Handler(ht.getLooper());
-
-            BroadcastReceiver recv = new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context c, Intent intent) {
-                    if (intent == null || intent.getAction() == null) return;
-                    try {
-                        String tok = intent.getStringExtra("token");
-                        if (!tokenEquals(bridgeToken, tok)) return;
-                        String action = intent.getAction();
-                        boolean doorbellOnly = intent.getBooleanExtra("doorbell", false);
-                        if (FridaScriptBuilder.ACTION_CMD.equals(action)) {
-                            if (doorbellOnly) {
-                                ringDoorbell(ipcSocketFile);
-                                return;
-                            }
-                            String id = sanitizeId(intent.getStringExtra("id"));
-                            if (id == null) return;
-                            String method = intent.getStringExtra("method");
-                            String owner = intent.getStringExtra("owner");
-                            String argsJson = intent.getStringExtra("args");
-                            JSONObject cmd = new JSONObject();
-                            cmd.put("id", id);
-                            cmd.put("token", bridgeToken);
-                            cmd.put("owner", owner == null ? "" : owner);
-                            cmd.put("method", method == null ? "" : method);
-                            cmd.put("argsJson", argsJson == null ? "[]" : argsJson);
-                            writeAtomic(new File(inboxDir, "cmd_" + id + ".json"),
-                                    cmd.toString().getBytes(StandardCharsets.UTF_8), ".br.tmp");
-                            touchDirty(inboxDir);
-                            ringDoorbell(ipcSocketFile);
-                        } else if (FridaScriptBuilder.ACTION_CALLBACK_REPLY.equals(action)) {
-                            if (doorbellOnly) {
-                                ringDoorbell(ipcSocketFile);
-                                return;
-                            }
-                            String callId = sanitizeId(intent.getStringExtra("callId"));
-                            String resp = intent.getStringExtra("resp");
-                            if (callId == null || resp == null) return;
-                            writeAtomic(new File(cbInboxDir, "reply_" + callId + ".json"),
-                                    resp.getBytes(StandardCharsets.UTF_8), ".br.tmp");
-                            touchDirty(cbInboxDir);
-                            ringDoorbell(ipcSocketFile);
-                        }
-                    } catch (Throwable t) {
-                        Log.w(TAG, pkg + " ipc onReceive error: " + t.getMessage());
-                    }
-                }
-            };
-            sIpcReceiver = recv;
-
-            IntentFilter filter = new IntentFilter();
-            filter.addAction(FridaScriptBuilder.ACTION_CMD);
-            filter.addAction(FridaScriptBuilder.ACTION_CALLBACK_REPLY);
-            Context appCtx = context.getApplicationContext();
-            Context regCtx = appCtx != null ? appCtx : context;
-            if (Build.VERSION.SDK_INT >= 33) {
-                regCtx.registerReceiver(recv, filter, null, ipcHandler, Context.RECEIVER_EXPORTED);
-            } else {
-                regCtx.registerReceiver(recv, filter, null, ipcHandler);
-            }
-        } catch (Throwable t) {
-            Log.e(TAG, pkg + " registerIpcReceiver failed: " + t.getMessage());
-        }
-    }
-
-    /** Connects briefly to the in-process Unix domain socket to wake Frida JS's GLib epoll loop. */
-    private static void ringDoorbell(File sockFile) {
-        if (sockFile == null || !sockFile.exists()) return;
-        try (LocalSocket sock = new LocalSocket()) {
-            sock.connect(new LocalSocketAddress(
-                    sockFile.getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
-        } catch (Throwable ignored) {
-            // Gadget may still be booting or socket unavailable; fallback timer will pick up .dirty
-        }
     }
 
     private static File ensureCleanSubdir(File parent, String name) {
@@ -526,7 +975,7 @@ public final class FridaRuntime {
     }
 
     private static void waitForFirstFrameIdle(long maxWaitMs) {
-        final java.util.concurrent.CountDownLatch idle = new java.util.concurrent.CountDownLatch(1);
+        final CountDownLatch idle = new CountDownLatch(1);
         try {
             Looper mainLooper = Looper.getMainLooper();
             if (mainLooper == null) return;
@@ -540,7 +989,7 @@ public final class FridaRuntime {
                     idle.countDown();
                 }
             });
-            idle.await(maxWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            idle.await(maxWaitMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Throwable ignored) {
@@ -551,10 +1000,8 @@ public final class FridaRuntime {
         try {
             File marker = new File(dir, EARLY_MARKER);
             if (early) {
-                if (!marker.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
+                if (!marker.exists()) //noinspection ResultOfMethodCallIgnored
                     marker.createNewFile();
-                }
             } else if (marker.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 marker.delete();
@@ -582,38 +1029,6 @@ public final class FridaRuntime {
         }
     }
 
-    private static void touchDirty(File dir) {
-        try {
-            File dirty = new File(dir, FridaScriptBuilder.DIRTY_FILE);
-            if (!dirty.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                dirty.createNewFile();
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static String sanitizeId(String raw) {
-        if (raw == null) return null;
-        String s = raw.trim();
-        if (s.isEmpty() || s.length() > 64) return null;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-                    || (c >= '0' && c <= '9') || c == '_' || c == '-';
-            if (!ok) return null;
-        }
-        return s;
-    }
-
-    private static boolean tokenEquals(String a, String b) {
-        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;
-        return MessageDigest.isEqual(
-                a.getBytes(StandardCharsets.UTF_8),
-                b.getBytes(StandardCharsets.UTF_8)
-        );
-    }
-
     private static void extractGadget(String moduleApk, File target, String expectedMeta) throws Exception {
         try (ZipFile zip = new ZipFile(moduleApk)) {
             ZipEntry entry = zip.getEntry(GADGET_APK_ENTRY);
@@ -626,7 +1041,7 @@ public final class FridaRuntime {
             if (target.isFile() && target.length() == entry.getSize()) {
                 String savedMeta = readSmallFileUtf8(metaFile);
                 if (actualMeta.equals(savedMeta != null ? savedMeta.trim() : "")) {
-                    return; // already extracted & CRC verified
+                    return;
                 }
             }
             File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
@@ -637,9 +1052,8 @@ public final class FridaRuntime {
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 out.flush();
             }
-            if (target.exists() && !target.delete()) {
-                // fall through to rename attempt
-            }
+            if (target.exists()) //noinspection ResultOfMethodCallIgnored
+                target.delete();
             if (!tmp.renameTo(target)) {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
@@ -651,9 +1065,14 @@ public final class FridaRuntime {
 
     private static String readSmallFileUtf8(File file) {
         if (file == null || !file.isFile() || file.length() > 64 * 1024) return null;
+        return readSmallOrLargeUtf8(file);
+    }
+
+    private static String readSmallOrLargeUtf8(File file) {
+        if (file == null || !file.isFile() || file.length() > FridaProtocol.MAX_SOCKET_FRAME_BYTES) return null;
         try (FileInputStream fis = new FileInputStream(file);
              ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[1024];
+            byte[] buf = new byte[8192];
             int n;
             while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
             return new String(bos.toByteArray(), StandardCharsets.UTF_8);

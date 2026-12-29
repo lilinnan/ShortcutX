@@ -5,80 +5,35 @@ import org.json.JSONObject;
 
 /**
  * Assembles the final bidirectional Frida script executed inside a target App process by
- * combining {@code assets/frida_bridge.js} (closure-encapsulated runtime template),
+ * combining {@code assets/frida_bridge.js} (closure-encapsulated framed Unix socket runtime),
  * {@code assets/frida_java_bridge.js}, a private {@code __SX_CONFIG} object passed into the
  * bridge IIFE (never leaked to {@code globalThis}), and all per-owner isolated user extensions.
  */
 public final class FridaScriptBuilder {
 
-    public static final String ACTION_CMD = "com.lilinnan.shortcutx.action.FRIDA_CMD";
-    public static final String ACTION_REPLY = "com.lilinnan.shortcutx.action.FRIDA_REPLY";
-    public static final String ACTION_EVENT = "com.lilinnan.shortcutx.action.FRIDA_EVENT";
-    public static final String ACTION_CALLBACK = "com.lilinnan.shortcutx.action.FRIDA_CALLBACK";
-    public static final String ACTION_CALLBACK_REPLY = "com.lilinnan.shortcutx.action.FRIDA_CALLBACK_REPLY";
-    public static final String ACTION_NEED_SCRIPT = "com.lilinnan.shortcutx.action.FRIDA_NEED_SCRIPT";
-    public static final String ACTION_SCRIPT = "com.lilinnan.shortcutx.action.FRIDA_SCRIPT";
-    public static final String SHORTCUTX_PACKAGE = "com.lilinnan.shortcutx";
-    public static final String DATA_DIR_NAME = "shortcutx";
-    public static final String SUBDIR_INBOX = "inbox";
-    public static final String SUBDIR_OUTBOX = "outbox";
-    public static final String SUBDIR_CB_INBOX = "cb_inbox";
-    public static final String SUBDIR_STORE = "store";
-    public static final String DIRTY_FILE = ".dirty";
-    public static final String IPC_SOCKET_NAME = "ipc.sock";
-    /** Payloads above this char threshold spill to file mailbox to avoid Binder 512KB limit. */
-    public static final int INLINE_PAYLOAD_LIMIT = 180_000;
+    // Re-export protocol constants for backward compatibility with existing callers
+    public static final String ACTION_CMD = FridaProtocol.ACTION_CMD;
+    public static final String ACTION_REPLY = FridaProtocol.ACTION_REPLY;
+    public static final String ACTION_EVENT = FridaProtocol.ACTION_EVENT;
+    public static final String ACTION_CALLBACK = FridaProtocol.ACTION_CALLBACK;
+    public static final String ACTION_CALLBACK_REPLY = FridaProtocol.ACTION_CALLBACK_REPLY;
+    public static final String ACTION_NEED_SCRIPT = FridaProtocol.ACTION_NEED_SCRIPT;
+    public static final String ACTION_SCRIPT = FridaProtocol.ACTION_SCRIPT;
+    public static final String SHORTCUTX_PACKAGE = FridaProtocol.SHORTCUTX_PACKAGE;
+    public static final String DATA_DIR_NAME = FridaProtocol.DATA_DIR_NAME;
+    public static final String SUBDIR_INBOX = FridaProtocol.SUBDIR_INBOX;
+    public static final String SUBDIR_OUTBOX = FridaProtocol.SUBDIR_OUTBOX;
+    public static final String SUBDIR_CB_INBOX = FridaProtocol.SUBDIR_CB_INBOX;
+    public static final String SUBDIR_STORE = FridaProtocol.SUBDIR_STORE;
+    public static final String IPC_SOCKET_NAME = FridaProtocol.IPC_SOCKET_NAME;
+    public static final int INLINE_PAYLOAD_LIMIT = FridaProtocol.INLINE_PAYLOAD_LIMIT;
+    public static final String ASSET_BRIDGE_TEMPLATE = FridaProtocol.ASSET_BRIDGE_TEMPLATE;
 
-    public static final String ASSET_BRIDGE_TEMPLATE = "frida_bridge.js";
     private static final String MARKER_CONFIG = "/*__SX_CONFIG__*/";
     private static final String MARKER_JAVA_BRIDGE = "/*__SX_JAVA_BRIDGE__*/";
     private static final String MARKER_OWNER_BUNDLE = "/*__SX_OWNER_BUNDLE__*/";
 
     private FridaScriptBuilder() {
-    }
-
-    /** Fallback base directory for user 0 when target App has not reported its real filesDir yet. */
-    public static String defaultPayloadDir(String packageName) {
-        return "/data/user/0/" + packageName + "/files/" + DATA_DIR_NAME;
-    }
-
-    /** @deprecated Prefer {@link #defaultPayloadDir(String)} or runtime-reported baseDir. */
-    @Deprecated
-    public static String payloadDir(String packageName) {
-        return defaultPayloadDir(packageName);
-    }
-
-    public static String normalizeBaseDir(String baseDir, String packageName) {
-        if (baseDir != null) {
-            String trimmed = baseDir.trim();
-            while (trimmed.endsWith("/") && trimmed.length() > 1) {
-                trimmed = trimmed.substring(0, trimmed.length() - 1);
-            }
-            if (!trimmed.isEmpty() && trimmed.startsWith("/") && !trimmed.contains("..")) {
-                return trimmed;
-            }
-        }
-        return defaultPayloadDir(packageName);
-    }
-
-    public static String inboxDirFromBase(String baseDir) {
-        return baseDir + "/" + SUBDIR_INBOX;
-    }
-
-    public static String outboxDirFromBase(String baseDir) {
-        return baseDir + "/" + SUBDIR_OUTBOX;
-    }
-
-    public static String cbInboxDirFromBase(String baseDir) {
-        return baseDir + "/" + SUBDIR_CB_INBOX;
-    }
-
-    public static String storeDirFromBase(String baseDir) {
-        return baseDir + "/" + SUBDIR_STORE;
-    }
-
-    public static String ipcSocketFromBase(String baseDir) {
-        return baseDir + "/" + IPC_SOCKET_NAME;
     }
 
     /**
@@ -89,14 +44,17 @@ public final class FridaScriptBuilder {
             String packageName,
             String processName,
             String baseDir,
+            String ipcSocketPath,
             String bridgeToken,
             String bridgeTemplateJs,
             String javaBridgeJs,
             JSONArray ownerBundle
     ) {
-        String resolvedBase = normalizeBaseDir(baseDir, packageName);
-        String resolvedProc = (processName == null || processName.trim().isEmpty())
-                ? (packageName == null ? "" : packageName) : processName.trim();
+        String resolvedProc = FridaProtocol.normalizeProcessName(packageName, processName);
+        String resolvedBase = FridaProtocol.normalizeBaseDir(baseDir, packageName, resolvedProc);
+        String resolvedSocket = (ipcSocketPath != null && !ipcSocketPath.trim().isEmpty())
+                ? ipcSocketPath.trim()
+                : FridaProtocol.ipcSocketFromBase(resolvedBase);
 
         JSONObject cfg = new JSONObject();
         try {
@@ -104,17 +62,13 @@ public final class FridaScriptBuilder {
             cfg.put("process", resolvedProc);
             cfg.put("token", bridgeToken == null ? "" : bridgeToken);
             cfg.put("dir", resolvedBase);
-            cfg.put("inboxDir", inboxDirFromBase(resolvedBase));
-            cfg.put("outboxDir", outboxDirFromBase(resolvedBase));
-            cfg.put("cbInboxDir", cbInboxDirFromBase(resolvedBase));
-            cfg.put("storeDir", storeDirFromBase(resolvedBase));
-            cfg.put("ipcSocket", ipcSocketFromBase(resolvedBase));
-            cfg.put("dirtyFile", DIRTY_FILE);
+            cfg.put("outboxDir", FridaProtocol.outboxDirFromBase(resolvedBase));
+            cfg.put("cbInboxDir", FridaProtocol.cbInboxDirFromBase(resolvedBase));
+            cfg.put("storeDir", FridaProtocol.storeDirFromBase(resolvedBase));
+            cfg.put("ipcSocket", resolvedSocket);
             cfg.put("inlineLimit", INLINE_PAYLOAD_LIMIT);
+            cfg.put("maxFrameBytes", FridaProtocol.MAX_SOCKET_FRAME_BYTES);
             cfg.put("shortcutxPkg", SHORTCUTX_PACKAGE);
-            cfg.put("actionReply", ACTION_REPLY);
-            cfg.put("actionEvent", ACTION_EVENT);
-            cfg.put("actionCallback", ACTION_CALLBACK);
         } catch (Exception ignored) {
         }
 

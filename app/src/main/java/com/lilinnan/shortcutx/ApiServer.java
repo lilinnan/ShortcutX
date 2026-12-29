@@ -426,8 +426,13 @@ public final class ApiServer {
                     JSONObject body = req.jsonBody();
                     if (body == null) return error("请求体必须是 JSON 对象");
                     String code = body.has("code") ? body.optString("code", "") : body.optString("script", "");
-                    com.lilinnan.shortcutx.frida.FridaStore.setScriptForOwner(mContext, existing.id, pkg, code);
-                    FridaHub.syncEarlyMarkerAsync(mContext, pkg);
+                    try {
+                        com.lilinnan.shortcutx.frida.FridaStore.setScriptForOwner(mContext, existing.id, pkg, code);
+                    } catch (IllegalArgumentException iae) {
+                        JSONObject e = error(iae.getMessage());
+                        e.put("code", 400);
+                        return e;
+                    }
                     JSONObject o = ok();
                     o.put("scriptId", existing.id);
                     o.put("pkg", pkg);
@@ -442,7 +447,6 @@ public final class ApiServer {
                 }
                 if (subAction.isEmpty() && "DELETE".equals(method)) {
                     boolean removed = com.lilinnan.shortcutx.frida.FridaStore.removeScriptForOwner(mContext, existing.id, pkg);
-                    FridaHub.syncEarlyMarkerAsync(mContext, pkg);
                     JSONObject o = ok();
                     o.put("scriptId", existing.id);
                     o.put("pkg", pkg);
