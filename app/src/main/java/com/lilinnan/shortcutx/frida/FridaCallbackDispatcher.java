@@ -54,12 +54,13 @@ public final class FridaCallbackDispatcher {
         final String action;
         final String mode; // "call" or "emit"
         final boolean sync;
+        final int syncTimeoutMs;
         final String callId;
         final String argsJson;
         final boolean consumedByWaiter;
 
         CallbackRequest(String ownerScriptId, String pkg, String processName, String bridgeToken,
-                        String action, String mode, boolean sync, String callId,
+                        String action, String mode, boolean sync, int syncTimeoutMs, String callId,
                         String argsJson, boolean consumedByWaiter) {
             this.ownerScriptId = ownerScriptId;
             this.pkg = pkg;
@@ -68,16 +69,30 @@ public final class FridaCallbackDispatcher {
             this.action = action;
             this.mode = mode;
             this.sync = sync;
+            this.syncTimeoutMs = syncTimeoutMs;
             this.callId = callId;
             this.argsJson = argsJson;
             this.consumedByWaiter = consumedByWaiter;
         }
     }
 
+    public static final String EXTRA_FRIDA_CALLBACK_TASK_ID = "frida_callback_task_id";
+
+    /** A-1: waiting Binder thread for synchronous {@code sx.callSync} over the host IBinder. */
+    private static final class SyncWaiter {
+        final java.util.concurrent.CompletableFuture<String> future =
+                new java.util.concurrent.CompletableFuture<>();
+        final long createdAt = System.currentTimeMillis();
+    }
+
     private static final Map<String, CallbackRequest> PENDING_CALLBACKS = new ConcurrentHashMap<>();
+    private static final Map<String, SyncWaiter> PENDING_SYNC_REPLIES = new ConcurrentHashMap<>();
     private static final Map<String, Semaphore> OWNER_SEMAPHORES = new ConcurrentHashMap<>();
-    /** Global per-endpoint active sync callback counter (catches cross-thread AB-BA deadlocks). */
-    private static final Map<String, AtomicInteger> ACTIVE_SYNC_ENDPOINTS = new ConcurrentHashMap<>();
+    /**
+     * Global per-endpoint active sync-callback deadlines (epoch ms). A target-side {@code sx.callSync}
+     * that already timed out no longer blocks new forward calls even if the host callback is still running.
+     */
+    private static final Map<String, java.util.List<Long>> ACTIVE_SYNC_DEADLINES = new ConcurrentHashMap<>();
     private static final ThreadLocal<String> ACTIVE_SYNC_ENDPOINT_TL = new ThreadLocal<>();
 
     /** Fast intake for BroadcastReceiver events and callback parsing. */
@@ -108,8 +123,39 @@ public final class FridaCallbackDispatcher {
     public static boolean isEndpointBlockedInSyncCallback(String pkg, String processName) {
         String key = FridaProtocol.endpointKey(pkg, processName);
         if (key.equals(ACTIVE_SYNC_ENDPOINT_TL.get())) return true;
-        AtomicInteger cnt = ACTIVE_SYNC_ENDPOINTS.get(key);
-        return cnt != null && cnt.get() > 0;
+        java.util.List<Long> deadlines = ACTIVE_SYNC_DEADLINES.get(key);
+        if (deadlines == null) return false;
+        long now = System.currentTimeMillis();
+        boolean active = false;
+        synchronized (deadlines) {
+            java.util.Iterator<Long> it = deadlines.iterator();
+            while (it.hasNext()) {
+                if (it.next() <= now) {
+                    it.remove();
+                } else {
+                    active = true;
+                }
+            }
+            if (deadlines.isEmpty()) ACTIVE_SYNC_DEADLINES.remove(key, deadlines);
+        }
+        return active;
+    }
+
+    private static void registerSyncDeadline(String key, long deadlineMs) {
+        java.util.List<Long> list = ACTIVE_SYNC_DEADLINES.computeIfAbsent(
+                key, k -> new java.util.ArrayList<>());
+        synchronized (list) {
+            list.add(deadlineMs);
+        }
+    }
+
+    private static void unregisterSyncDeadline(String key, long deadlineMs) {
+        java.util.List<Long> list = ACTIVE_SYNC_DEADLINES.get(key);
+        if (list == null) return;
+        synchronized (list) {
+            list.remove(Long.valueOf(deadlineMs));
+            if (list.isEmpty()) ACTIVE_SYNC_DEADLINES.remove(key, list);
+        }
     }
 
     /** Handles {@code FRIDA_EVENT} off the main thread so SharedPreferences logging never stalls UI. */
@@ -125,6 +171,7 @@ public final class FridaCallbackDispatcher {
                     return;
                 }
                 String processName = FridaProtocol.normalizeProcessName(pkg, intent.getStringExtra("process"));
+                int userId = intent.getIntExtra("userId", -1);
                 String type = intent.getStringExtra("type");
                 String data = intent.getStringExtra("data");
 
@@ -145,13 +192,13 @@ public final class FridaCallbackDispatcher {
                     } catch (Throwable ignored) {
                     }
                     boolean notifyReady = FridaEndpointRegistry.recordHello(
-                            app, pkg, processName, pid, dir, tablesStr);
+                            app, pkg, processName, pid, dir, tablesStr, userId);
                     if (notifyReady) {
                         String label = pkg.equals(processName) ? pkg : processName;
                         ScriptStore.appendLog(app, "Frida 注入脚本已就绪 [" + label + "]");
                     }
                 } else {
-                    FridaEndpointRegistry.touchSeen(pkg, processName);
+                    FridaEndpointRegistry.touchSeen(pkg, processName, userId);
                     if ("notify".equals(type)) {
                         final String text = data == null ? "" : data;
                         ScriptStore.appendLog(app, "Frida 通知 [" + processName + "]: " + text);
@@ -184,6 +231,9 @@ public final class FridaCallbackDispatcher {
             final Intent intent,
             final BroadcastReceiver.PendingResult pendingResult
     ) {
+        final boolean syncEarly = intent != null && intent.getBooleanExtra("sync", false);
+        final String callIdEarly = intent == null ? null
+                : FridaProtocol.sanitizeId(intent.getStringExtra("callId"));
         Runnable task = () -> {
             try {
                 if (intent == null) return;
@@ -194,14 +244,24 @@ public final class FridaCallbackDispatcher {
                 final String ownerToken = intent.getStringExtra("ownerToken");
                 final String mode = "call".equals(intent.getStringExtra("mode")) ? "call" : "emit";
                 final boolean sync = intent.getBooleanExtra("sync", false);
+                final int syncTimeoutMs = intent.getIntExtra("timeoutMs", 0);
+                final int userId = intent.getIntExtra("userId", -1);
                 final String action = FridaProtocol.safeTrim(intent.getStringExtra("action"));
                 final String callId = FridaProtocol.sanitizeId(intent.getStringExtra("callId"));
                 final String payloadFile = FridaProtocol.safeTrim(intent.getStringExtra("payloadFile"));
                 String argsJson = intent.getStringExtra("args");
 
-                if (pkg.isEmpty() || action.isEmpty()) return;
+                if (pkg.isEmpty() || action.isEmpty()) {
+                    if (sync && callId != null) {
+                        completeSyncWaiter(callId, callbackErrorJson(callId, "回调参数无效（缺少 pkg 或 action）"));
+                    }
+                    return;
+                }
                 if (!FridaStore.verifyBridgeToken(app, pkg, bridgeToken)) {
                     Log.w(TAG, "Rejected callback with invalid bridgeToken from " + pkg);
+                    if (sync && callId != null) {
+                        completeSyncWaiter(callId, callbackErrorJson(callId, "反向回调鉴权失败：bridgeToken 无效"));
+                    }
                     return;
                 }
                 if (owner.isEmpty() || !FridaStore.verifyOwnerToken(app, owner, pkg, ownerToken)) {
@@ -213,7 +273,7 @@ public final class FridaCallbackDispatcher {
                     return;
                 }
 
-                FridaEndpointRegistry.touchSeen(pkg, processName);
+                FridaEndpointRegistry.touchSeen(pkg, processName, userId);
 
                 if (!payloadFile.isEmpty()) {
                     if (!FridaProtocol.isSafeCallbackFile(payloadFile)) {
@@ -232,21 +292,34 @@ public final class FridaCallbackDispatcher {
                     argsJson = "[]";
                 }
 
-                boolean consumedByWaiter = "emit".equals(mode)
-                        && FridaEventBroker.deliver(owner, pkg, processName, action, argsJson);
+                int delivery = "emit".equals(mode)
+                        ? FridaEventBroker.deliverWithMode(owner, pkg, processName, action, argsJson)
+                        : FridaEventBroker.DELIVERY_NONE;
+                boolean consumedByWaiter = (delivery & FridaEventBroker.DELIVERY_CONSUMED) != 0;
+                boolean exclusiveConsumed = (delivery & FridaEventBroker.DELIVERY_EXCLUSIVE) != 0;
 
-                // Skip starting ScriptRunnerService + Rhino for emit when no handler is declared
-                if ("emit".equals(mode) && !ScriptEngine.hasCallbackHandlerHint(app, owner)) {
-                    return;
+                // Skip starting ScriptRunnerService + Rhino when the event is exclusively owned by a
+                // subscriber, or no handler (exact / wildcard / onFrida) is declared for this action.
+                if ("emit".equals(mode)) {
+                    if (exclusiveConsumed) return;
+                    if (!ScriptEngine.acceptsFridaCallback(app, owner, action)) {
+                        return;
+                    }
                 }
 
                 String taskId = newId();
+                int effectiveSyncTimeout = syncTimeoutMs > 0 ? syncTimeoutMs : 8000;
                 CallbackRequest req = new CallbackRequest(
-                        owner, pkg, processName, bridgeToken, action, mode, sync,
+                        owner, pkg, processName, bridgeToken, action, mode, sync, effectiveSyncTimeout,
                         callId == null ? "" : callId, argsJson, consumedByWaiter
                 );
                 PENDING_CALLBACKS.put(taskId, req);
 
+                // Reuse the already-running service instance instead of repeatedly calling
+                // startForegroundService (avoids notification flicker and Android 12+ FGS limits).
+                if (ScriptRunnerService.tryDispatchFridaCallback(app, taskId)) {
+                    return;
+                }
                 Intent svc = new Intent(app, ScriptRunnerService.class);
                 svc.putExtra(ScriptRunnerService.EXTRA_FRIDA_CALLBACK_TASK_ID, taskId);
                 try {
@@ -261,15 +334,15 @@ public final class FridaCallbackDispatcher {
                     try {
                         EXEC_FALLBACK_EXECUTOR.execute(() -> executeCallbackTask(app, taskId));
                     } catch (RejectedExecutionException ree) {
-                        PENDING_CALLBACKS.remove(taskId);
-                        if ("call".equals(mode) && callId != null) {
-                            sendCallbackReply(app, pkg, processName, bridgeToken, callId, sync,
-                                    callbackErrorJson(callId, "宿主回调线程池已满，请稍后重试"));
-                        }
+                        failCallbackTask(app, taskId, "宿主回调线程池已满，请稍后重试");
                     }
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "handleCallbackIntent error", t);
+                if (syncEarly && callIdEarly != null) {
+                    completeSyncWaiter(callIdEarly,
+                            callbackErrorJson(callIdEarly, "宿主回调处理异常: " + t.getMessage()));
+                }
             } finally {
                 finishPending(pendingResult);
             }
@@ -279,7 +352,100 @@ public final class FridaCallbackDispatcher {
             INTAKE_EXECUTOR.execute(task);
         } catch (RejectedExecutionException ree) {
             Log.w(TAG, "Frida intake queue saturated, dropping callback");
+            if (syncEarly && callIdEarly != null) {
+                completeSyncWaiter(callIdEarly, callbackErrorJson(callIdEarly, "宿主回调队列已满，请稍后重试"));
+            }
             finishPending(pendingResult);
+        }
+    }
+
+    /** Completes a waiting Binder-thread sync callback (no-op for legacy broadcast requests). */
+    private static boolean completeSyncWaiter(String callId, String respJson) {
+        if (callId == null) return false;
+        SyncWaiter waiter = PENDING_SYNC_REPLIES.remove(callId);
+        if (waiter == null) return false;
+        waiter.future.complete(respJson);
+        return true;
+    }
+
+    /**
+     * Cleans up and fails a queued callback task that could not be scheduled (e.g. executor
+     * rejection), preventing {@link #PENDING_CALLBACKS} leaks and target-side timeouts.
+     */
+    /**
+     * A-1 synchronous reverse callback entry (called from {@link FridaBinderChannel}'s HostBinder
+     * on a Binder thread). Executes the callback through the normal dispatcher pipeline and blocks
+     * only this Binder thread until the result is ready or {@code timeoutMs} elapses.
+     */
+    public static String awaitSyncCallbackReply(
+            Context app, String pkg, String processName, int userId, String bridgeToken,
+            String owner, String ownerToken, String action, String callId,
+            int timeoutMs, String argsJson) {
+        String safeCallId = FridaProtocol.sanitizeId(callId);
+        if (safeCallId == null || !safeCallId.equals(callId)) {
+            return callbackErrorJson(callId, "同步回调 callId 无效");
+        }
+        sweepSyncWaiters();
+        SyncWaiter waiter = new SyncWaiter();
+        SyncWaiter prev = PENDING_SYNC_REPLIES.put(callId, waiter);
+        if (prev != null) {
+            prev.future.complete(callbackErrorJson(callId, "重复的同步回调 callId"));
+        }
+        int timeout = timeoutMs <= 0 ? 8000 : Math.max(200, Math.min(60000, timeoutMs));
+        Intent intent = new Intent(FridaProtocol.ACTION_CALLBACK);
+        intent.putExtra("pkg", pkg == null ? "" : pkg);
+        intent.putExtra("process", processName == null ? "" : processName);
+        intent.putExtra("token", bridgeToken == null ? "" : bridgeToken);
+        intent.putExtra("userId", userId);
+        intent.putExtra("owner", owner == null ? "" : owner);
+        intent.putExtra("ownerToken", ownerToken == null ? "" : ownerToken);
+        intent.putExtra("mode", "call");
+        intent.putExtra("sync", true);
+        intent.putExtra("action", action == null ? "" : action);
+        intent.putExtra("callId", callId);
+        intent.putExtra("timeoutMs", timeout);
+        intent.putExtra("args", argsJson == null || argsJson.isEmpty() ? "[]" : argsJson);
+        try {
+            handleCallbackIntent(app, intent, null);
+            try {
+                return waiter.future.get(timeout, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException te) {
+                String err = callbackErrorJson(callId, "等待 ShortcutX 同步回调超时 (" + timeout + "ms)");
+                // Keep the map entry briefly so a late completion is swallowed by sendCallbackReply.
+                waiter.future.complete(err);
+                return err;
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                PENDING_SYNC_REPLIES.remove(callId, waiter);
+                return callbackErrorJson(callId, "同步回调被中断");
+            }
+        } catch (Throwable t) {
+            // Keep the entry (future completed with error) so a late completion is swallowed.
+            String err = callbackErrorJson(callId, String.valueOf(t.getMessage()));
+            waiter.future.complete(err);
+            return err;
+        }
+    }
+
+    private static void sweepSyncWaiters() {
+        long now = System.currentTimeMillis();
+        java.util.List<String> stale = new java.util.ArrayList<>();
+        for (Map.Entry<String, SyncWaiter> e : PENDING_SYNC_REPLIES.entrySet()) {
+            if ((now - e.getValue().createdAt) > 300_000L) stale.add(e.getKey());
+        }
+        for (String k : stale) PENDING_SYNC_REPLIES.remove(k);
+    }
+
+    public static void failCallbackTask(Context context, String taskId, String reason) {
+        if (taskId == null || taskId.isEmpty()) return;
+        CallbackRequest req = PENDING_CALLBACKS.remove(taskId);
+        if (req == null) return;
+        Context app = context.getApplicationContext();
+        String msg = reason == null || reason.isEmpty() ? "宿主回调任务被拒绝" : reason;
+        ScriptStore.appendLog(app, "Frida 回调未执行: " + msg);
+        if ("call".equals(req.mode) && !req.callId.isEmpty()) {
+            sendCallbackReply(app, req.pkg, req.processName, req.bridgeToken,
+                    req.callId, req.sync, callbackErrorJson(req.callId, msg));
         }
     }
 
@@ -294,7 +460,7 @@ public final class FridaCallbackDispatcher {
         boolean acquired = false;
         String endpointKey = FridaProtocol.endpointKey(req.pkg, req.processName);
         String prevSyncEndpoint = ACTIVE_SYNC_ENDPOINT_TL.get();
-        AtomicInteger syncCounter = null;
+        long syncDeadlineMs = 0L;
         try {
             acquired = sem.tryAcquire(5, TimeUnit.SECONDS);
             if (!acquired) {
@@ -309,8 +475,8 @@ public final class FridaCallbackDispatcher {
 
             if (req.sync) {
                 ACTIVE_SYNC_ENDPOINT_TL.set(endpointKey);
-                syncCounter = ACTIVE_SYNC_ENDPOINTS.computeIfAbsent(endpointKey, k -> new AtomicInteger(0));
-                syncCounter.incrementAndGet();
+                syncDeadlineMs = System.currentTimeMillis() + req.syncTimeoutMs;
+                registerSyncDeadline(endpointKey, syncDeadlineMs);
             }
 
             ScriptEngine.FridaCallbackResult cbRes = ScriptEngine.executeFridaCallbackSync(
@@ -342,10 +508,8 @@ public final class FridaCallbackDispatcher {
                         req.callId, req.sync, callbackErrorJson(req.callId, String.valueOf(t.getMessage())));
             }
         } finally {
-            if (syncCounter != null) {
-                if (syncCounter.decrementAndGet() <= 0) {
-                    ACTIVE_SYNC_ENDPOINTS.remove(endpointKey, syncCounter);
-                }
+            if (syncDeadlineMs > 0L) {
+                unregisterSyncDeadline(endpointKey, syncDeadlineMs);
             }
             if (prevSyncEndpoint == null) ACTIVE_SYNC_ENDPOINT_TL.remove();
             else ACTIVE_SYNC_ENDPOINT_TL.set(prevSyncEndpoint);
@@ -368,7 +532,8 @@ public final class FridaCallbackDispatcher {
         String normArgs = (argsJson == null || argsJson.trim().isEmpty()) ? "[]" : argsJson.trim();
         String callId = "sim_" + newId();
         boolean consumed = "emit".equals(normMode)
-                && FridaEventBroker.deliver(ownerScriptId, pkg, processName, action, normArgs);
+                && (FridaEventBroker.deliverWithMode(ownerScriptId, pkg, processName, action, normArgs)
+                        & FridaEventBroker.DELIVERY_CONSUMED) != 0;
         ScriptEngine.FridaCallbackResult cbRes = ScriptEngine.executeFridaCallbackSync(
                 context.getApplicationContext(), ownerScriptId, pkg, processName, action, normMode,
                 callId, normArgs, consumed);
@@ -398,6 +563,30 @@ public final class FridaCallbackDispatcher {
             boolean sync,
             String respJson
     ) {
+        // 1) A-1 synchronous Binder waiter (sx.callSync): complete the waiting Binder thread.
+        if (sync && callId != null) {
+            SyncWaiter waiter = PENDING_SYNC_REPLIES.remove(callId);
+            if (waiter != null) {
+                waiter.future.complete(respJson);
+                return;
+            }
+            // Legacy broadcast-based sx.callSync (no Binder waiter): the target is polling
+            // cb_inbox, so it must receive the reply via the legacy broadcast/file path.
+        } else {
+            // 2) A-1: push async cb_reply directly into the target process over its IBinder.
+            try {
+                JSONObject frame = new JSONObject();
+                frame.put("type", "cb_reply");
+                frame.put("callId", callId == null ? "" : callId);
+                frame.put("resp", respJson);
+                boolean big = respJson.length() > FridaProtocol.INLINE_PAYLOAD_LIMIT;
+                if (FridaBinderChannel.sendTargetFrame(app, pkg, processName, frame, big ? "resp" : null)) {
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        // 3) Legacy broadcast / Root file fallback (cross-user or non-binder endpoints).
         if (respJson.length() <= FridaProtocol.INLINE_PAYLOAD_LIMIT) {
             try {
                 Intent reply = new Intent(FridaProtocol.ACTION_CALLBACK_REPLY);

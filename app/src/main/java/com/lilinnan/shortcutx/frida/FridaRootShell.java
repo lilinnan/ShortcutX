@@ -46,10 +46,10 @@ public final class FridaRootShell {
 
     public static final class PidofBatchResult {
         public final boolean suAvailable;
-        /** Map of {@code processName -> primaryPid} for running processes. */
-        public final Map<String, Integer> runningPids;
+        /** Map of {@code processName -> all running PIDs} (may contain multiple PIDs across users). */
+        public final Map<String, List<Integer>> runningPids;
 
-        PidofBatchResult(boolean suAvailable, Map<String, Integer> runningPids) {
+        PidofBatchResult(boolean suAvailable, Map<String, List<Integer>> runningPids) {
             this.suAvailable = suAvailable;
             this.runningPids = runningPids;
         }
@@ -195,9 +195,47 @@ public final class FridaRootShell {
         }
     }
 
+    /** Pre-syncs the target App's {@code .processes} marker via Root so child processes started
+     *  before the main process can still be injected. */
+    public static void syncProcessesMarker(String rootDir, List<String> processes) {
+        if (rootDir == null || rootDir.isEmpty()) return;
+        String d = shQuote(rootDir);
+        String markerPath = rootDir + "/" + FridaProtocol.PROCESSES_MARKER;
+        String marker = shQuote(markerPath);
+        StringBuilder sb = new StringBuilder();
+        if (processes != null) {
+            for (String p : processes) {
+                if (p != null && !p.trim().isEmpty()) sb.append(p.trim()).append('\n');
+            }
+        }
+        if (sb.length() == 0) {
+            exec("[ -f " + marker + " ] && rm -f " + marker, null);
+            return;
+        }
+        String tmp = shQuote(markerPath + ".su.tmp");
+        String shell = "[ -d " + d + " ] && cat > " + tmp
+                + " && chmod 644 " + tmp + " && mv -f " + tmp + " " + marker;
+        exec(shell, sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Best-effort removal of the injected runtime directory (gadget so + config + store + markers). */
+    public static void cleanupTargetRuntime(String rootDir) {
+        if (rootDir == null || rootDir.isEmpty()) return;
+        String d = rootDir.trim();
+        // Strict safety guard: only ever remove a target App's files/shortcutx directory.
+        if (!d.startsWith("/data/") || !d.endsWith("/files/" + FridaProtocol.DATA_DIR_NAME) || d.contains("..")) {
+            return;
+        }
+        exec("rm -rf " + shQuote(d), null);
+    }
+
     /**
      * Checks running PIDs for a batch of process names in a single {@code su} invocation.
      * Uses an explicit sentinel line so root failure is never mistaken for "all processes dead".
+     *
+     * <p>Output uses {@code proc=pid1 pid2 ...} (process names cannot contain {@code '='}),
+     * unlike the legacy {@code proc:pids} format that broke on child processes like
+     * {@code com.foo.app:tools} because the first {@code ':'} was consumed as separator.</p>
      */
     public static PidofBatchResult batchPidof(List<String> processNames) {
         if (processNames == null || processNames.isEmpty()) {
@@ -209,26 +247,33 @@ public final class FridaRootShell {
             if (proc == null || proc.trim().isEmpty()) continue;
             String q = shQuote(proc.trim());
             cmd.append("p=$(pidof ").append(q).append(" 2>/dev/null); ")
-                    .append("[ -n \"$p\" ] && echo ").append(q).append(":$p; ");
+                    .append("[ -n \"$p\" ] && echo ").append(q).append("=\"$p\"; ");
         }
         cmd.append("echo ").append(sentinel);
         SuResult r = exec(cmd.toString(), null);
         if (!r.suAvailable || !r.out.contains(sentinel)) {
             return new PidofBatchResult(false, Collections.emptyMap());
         }
-        Map<String, Integer> map = new HashMap<>();
+        Map<String, List<Integer>> map = new HashMap<>();
         for (String line : r.out.split("\\r?\\n")) {
-            if (sentinel.equals(line.trim())) continue;
-            int idx = line.indexOf(':');
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || sentinel.equals(trimmed)) continue;
+            int idx = trimmed.indexOf('=');
             if (idx <= 0) continue;
-            String procName = line.substring(0, idx).trim();
-            String pids = line.substring(idx + 1).trim();
+            String procName = trimmed.substring(0, idx).trim();
+            String pids = trimmed.substring(idx + 1).trim();
             if (procName.isEmpty() || pids.isEmpty()) continue;
-            String first = pids.split("\\s+")[0];
-            try {
-                int pid = Integer.parseInt(first);
-                if (pid > 0) map.put(procName, pid);
-            } catch (Throwable ignored) {
+            List<Integer> parsed = map.get(procName);
+            if (parsed == null) {
+                parsed = new java.util.ArrayList<>();
+                map.put(procName, parsed);
+            }
+            for (String token : pids.split("\\s+")) {
+                try {
+                    int pid = Integer.parseInt(token);
+                    if (pid > 0 && !parsed.contains(pid)) parsed.add(pid);
+                } catch (Throwable ignored) {
+                }
             }
         }
         return new PidofBatchResult(true, map);

@@ -347,6 +347,7 @@ public final class ScriptStore {
                     File js = new File(dir, SCRIPT_FILE_NAME);
                     if (js.exists() && !keepIds.contains(dir.getName())) {
                         ScriptPrefsXml.evictCache(dir.getName());
+                        ScriptEngine.evictCompiledCache(dir.getName());
                         deleteRecursive(dir);
                     }
                 }
@@ -371,14 +372,23 @@ public final class ScriptStore {
         if (id == null || id.trim().isEmpty()) return 0;
         ensureSeeded(context);
         ScriptEngine.evictCompiledCache(id);
+        // Collect this owner's target packages BEFORE deleting its files so only the affected
+        // packages' pending handshakes are cleared (never other Apps' in-flight downloads).
+        Set<String> affectedFridaPkgs = new HashSet<>();
+        try {
+            affectedFridaPkgs.addAll(FridaStore.getAllScriptsForOwner(context, id).keySet());
+        } catch (Throwable ignored) {
+        }
         clearScriptStorage(context, id);
         File dir = getScriptDir(context, id);
         if (dir != null && dir.exists()) {
             deleteRecursive(dir);
         }
         try {
+            if (!affectedFridaPkgs.isEmpty()) {
+                FridaScriptProvider.clearScriptCacheForPackages(context, affectedFridaPkgs);
+            }
             FridaStore.pruneOrphanBridgeTokens(context);
-            FridaScriptProvider.clearAllScriptCacheFiles(context);
         } catch (Throwable ignored) {
         }
         setShareEnabled(context, id, false);
@@ -436,6 +446,7 @@ public final class ScriptStore {
             writeFileAtomic(metaFile, meta.toString(2));
         } catch (Exception ignored) {
         }
+        ScriptEngine.evictCompiledCache(item.id);
     }
 
     private static JSONObject readMetaJson(File file) {
@@ -469,7 +480,8 @@ public final class ScriptStore {
             //noinspection ResultOfMethodCallIgnored
             parent.mkdirs();
         }
-        File tmp = new File(target.getPath() + ".tmp");
+        File tmp = new File(target.getPath() + "." + android.os.Process.myPid()
+                + "." + System.nanoTime() + ".tmp");
         try (FileOutputStream fos = new FileOutputStream(tmp)) {
             fos.write(content.getBytes(StandardCharsets.UTF_8));
             fos.flush();
@@ -484,13 +496,10 @@ public final class ScriptStore {
             }
             return;
         }
+        // POSIX rename(2) atomically replaces the target; never delete the target first.
         if (!tmp.renameTo(target)) {
-            if (target.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                target.delete();
-            }
             //noinspection ResultOfMethodCallIgnored
-            tmp.renameTo(target);
+            tmp.delete();
         }
     }
 

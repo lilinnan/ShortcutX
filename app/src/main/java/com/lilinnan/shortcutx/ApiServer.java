@@ -467,7 +467,7 @@ public final class ApiServer {
                     JSONObject body = req.jsonBody();
                     if (body == null) return error("请求体必须是 JSON 对象");
                     String fnName = body.optString("method", "");
-                    String argsJson = body.has("args") ? body.opt("args").toString() : "[]";
+                    String argsJson = !body.isNull("args") ? body.opt("args").toString() : "[]";
                     int timeoutMs = body.optInt("timeoutMs", 0);
                     String rawResp = FridaHub.call(mContext, existing.id, pkg, fnName, argsJson, timeoutMs);
                     JSONObject o = ok();
@@ -482,7 +482,7 @@ public final class ApiServer {
                     String cbAction = body.optString("action", "").trim();
                     if (cbAction.isEmpty()) return error("缺少 action 字段");
                     String cbMode = body.optString("mode", "call");
-                    String argsJson = body.has("args") ? body.opt("args").toString() : "[]";
+                    String argsJson = !body.isNull("args") ? body.opt("args").toString() : "[]";
                     String rawResp = FridaHub.simulateCallback(mContext, existing.id, pkg, cbAction, cbMode, argsJson);
                     JSONObject o = ok();
                     o.put("scriptId", existing.id);

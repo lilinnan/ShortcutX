@@ -109,6 +109,9 @@ public class FridaScriptReceiver extends BroadcastReceiver {
                         reply.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     } else {
                         reply.putExtra("hasScript", false);
+                        boolean noError = pr.error == null || pr.error.isEmpty();
+                        boolean cleanup = noError && (pr.processes == null || pr.processes.isEmpty());
+                        reply.putExtra("cleanupRuntime", cleanup);
                     }
                     reply.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
                     app.sendBroadcast(reply);

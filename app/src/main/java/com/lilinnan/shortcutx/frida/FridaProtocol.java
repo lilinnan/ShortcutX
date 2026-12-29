@@ -43,6 +43,22 @@ public final class FridaProtocol {
     public static final String ASSET_BRIDGE_TEMPLATE = "frida_bridge.js";
     public static final String ASSET_JAVA_BRIDGE = "frida_java_bridge.js";
 
+    // --- A-1 cross-process IBinder channel transaction codes ---
+    /** Host -> target: small JSON frame (cmd / cb_reply) delivered oneway. */
+    public static final int TX_TARGET_FRAME = 0x53580101;
+    /** Host -> target: JSON meta (with {@code __pfdField}) + ParcelFileDescriptor read end for payload. */
+    public static final int TX_TARGET_FRAME_PFD = 0x53580102;
+    /** Target -> host: small JSON frame (ack / reply / event / callback) delivered oneway. */
+    public static final int TX_HOST_FRAME = 0x53580201;
+    /** Target -> host: JSON meta (with {@code __pfdField}) + ParcelFileDescriptor read end for payload. */
+    public static final int TX_HOST_FRAME_PFD = 0x53580202;
+    /** Target -> host: synchronous reverse callback (sx.callSync); host writes response string to reply Parcel. */
+    public static final int TX_HOST_SYNC_CALLBACK = 0x53580203;
+
+    public static final String BINDER_KEY_TARGET = "targetBinder";
+    public static final String BINDER_KEY_HOST = "hostBinder";
+    public static final String BINDER_PFD_FIELD = "__pfdField";
+
     private static final Pattern SAFE_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,64}$");
     private static final Pattern SAFE_PKG_PATTERN = Pattern.compile("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$");
     private static final Pattern SAFE_CB_FILE_PATTERN = Pattern.compile("^cb_[a-zA-Z0-9_-]{1,64}\\.json$");

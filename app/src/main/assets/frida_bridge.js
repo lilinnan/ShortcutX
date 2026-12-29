@@ -186,7 +186,8 @@ try {
             writeAtomic: function (path, text) {
                 try {
                     if (!init() || !writeFn || !closeFn || !renameFn) return false;
-                    var tmpPath = String(path) + '.tmp';
+                    // Unique temp name prevents concurrent writers (multi-thread hooks, timers) from clobbering.
+                    var tmpPath = String(path) + '.' + _newId('tmp') + '.tmp';
                     var str = String(text);
                     var p = Memory.allocUtf8String(str);
                     var len = byteLen(p, str);
@@ -210,7 +211,12 @@ try {
                     if (fd < 0) return null;
                     try {
                         var size = Number(lseekFn(fd, 0, 2));
-                        if (size <= 0 || size > _MAX_FRAME) return '';
+                        if (size <= 0) return '';
+                        if (size > _MAX_FRAME) {
+                            // Distinguish "empty file" from "too large" failure: return null (not '').
+                            try { this.log('[err] readFile too large (' + size + ' > ' + _MAX_FRAME + '): ' + path); } catch (eLog) {}
+                            return null;
+                        }
                         lseekFn(fd, 0, 0);
                         var buf = Memory.alloc(size + 1);
                         var total = 0;
@@ -262,6 +268,8 @@ try {
     var _txFlushing = false;
     var _listener = null;
     var _socketReady = false;
+    // A-1: set by Java via {type:'transport', binder:true} when the host IBinder is active.
+    var _binderTransport = false;
 
     function _newId(prefix) {
         _idSeq = (_idSeq + 1) & 0x7fffffff;
@@ -299,14 +307,41 @@ try {
         return step();
     }
 
+    function _isDroppableTx(json) {
+        try {
+            var o = JSON.parse(json);
+            if (o && o.type === 'log') return true;
+            if (o && o.type === 'event'
+                && (o.eventType === 'log' || o.eventType === 'heartbeat')) return true;
+        } catch (e) {}
+        return false;
+    }
+
+    function _enqueueTx(json) {
+        if (_txQueue.length >= 256) {
+            // Prefer dropping low-value log/heartbeat frames; otherwise fall back to oldest.
+            var dropIdx = -1;
+            for (var i = 0; i < _txQueue.length; i++) {
+                if (_isDroppableTx(_txQueue[i])) { dropIdx = i; break; }
+            }
+            if (dropIdx < 0) dropIdx = 0;
+            _txQueue.splice(dropIdx, 1);
+        }
+        _txQueue.push(json);
+    }
+
     function _flushTx() {
         if (_txFlushing || !_activeConn || _txQueue.length === 0) return;
         _txFlushing = true;
         var conn = _activeConn;
-        var payload = _txQueue.shift();
+        // Peek head; only remove after the write completes so an in-flight frame survives reconnect.
+        var payload = _txQueue[0];
         var buf = _buildFrameBuffer(payload);
         _writeBuffer(conn.output, buf).then(function () {
             if (_activeConn !== conn) return;
+            if (_txQueue.length > 0 && _txQueue[0] === payload) {
+                _txQueue.shift();
+            }
             _txFlushing = false;
             if (_txQueue.length > 0) {
                 _flushTx();
@@ -314,6 +349,7 @@ try {
         }).catch(function () {
             if (_activeConn !== conn) return;
             _txFlushing = false;
+            // Keep payload at queue head; it will be resent when the socket reconnects.
             try { conn.close(); } catch (e) {}
             _activeConn = null;
         });
@@ -322,10 +358,7 @@ try {
     function _sendFrame(obj) {
         var json;
         try { json = JSON.stringify(obj); } catch (e) { return false; }
-        if (_txQueue.length >= 256) {
-            _txQueue.shift();
-        }
-        _txQueue.push(json);
+        _enqueueTx(json);
         _flushTx();
         return true;
     }
@@ -465,6 +498,9 @@ try {
     }
 
     function _writeAliveNative() {
+        // With a live host IBinder (linkToDeath), alive.json is no longer needed as a liveness
+        // fallback; skip the periodic flash write entirely.
+        if (_binderTransport) return;
         var payload = JSON.stringify({
             ts: Date.now(),
             pid: _pid,
@@ -636,6 +672,31 @@ try {
         return ok;
     }
 
+    var _runtimeClass = undefined; // undefined = unresolved, null = not found
+    function _resolveRuntimeClass() {
+        if (_runtimeClass !== undefined) return _runtimeClass;
+        var name = 'com.lilinnan.shortcutx.frida.FridaRuntime';
+        try {
+            _runtimeClass = Java.use(name);
+            return _runtimeClass;
+        } catch (e1) {}
+        try {
+            var loaders = Java.enumerateClassLoadersSync();
+            for (var i = 0; i < loaders.length; i++) {
+                try {
+                    var cf = Java.ClassFactory.get(loaders[i]);
+                    var cls = cf.use(name);
+                    if (cls !== null && cls !== undefined) {
+                        _runtimeClass = cls;
+                        return cls;
+                    }
+                } catch (e2) {}
+            }
+        } catch (e3) {}
+        _runtimeClass = null;
+        return null;
+    }
+
     function _invokeHostSync(owner, ownerToken, action, args, timeoutMs) {
         var act = String(action || '').trim();
         var callId = _newId('cbs');
@@ -651,8 +712,42 @@ try {
         if (!(to > 0)) to = 8000;
         if (to < 200) to = 200;
         if (to > 60000) to = 60000;
+        try {
+            Java.perform(function () {
+                var Looper = Java.use('android.os.Looper');
+                var cur = Looper.myLooper();
+                var main = Looper.getMainLooper();
+                if (cur !== null && main !== null && cur.equals(main)) {
+                    _log(owner, '[WARN] sx.callSync 正在主线程调用，会阻塞 UI 甚至触发 ANR；请改到子线程调用或改用异步 sx.call');
+                }
+            });
+        } catch (eWarn) {}
         var argsJson;
         try { argsJson = JSON.stringify(_normalizeArgs(args)); } catch (e) { argsJson = '[]'; }
+
+        // A-1: direct synchronous Binder transaction to ShortcutX (no broadcast, no cb_inbox polling).
+        try {
+            var binderResp = null;
+            Java.perform(function () {
+                var RT = _resolveRuntimeClass();
+                if (RT === null) return;
+                try {
+                    var out = RT.callHostSync(
+                        String(owner), String(ownerToken), act, argsJson, callId, to | 0);
+                    if (out !== null && out !== undefined) binderResp = String(out);
+                } catch (eCall) {
+                    _log(owner, 'sx.callSync binder error: ' + eCall);
+                }
+            });
+            if (binderResp !== null) {
+                try { return JSON.parse(binderResp); }
+                catch (eParseBinder) {
+                    return { id: callId, ok: false, error: '解析 ShortcutX 返回值失败: ' + eParseBinder };
+                }
+            }
+        } catch (eBinder) {}
+
+        // Fallback for cross-user / no-Binder endpoints: legacy broadcast + cb_inbox file polling.
         try {
             if (!_sendSyncCallbackBroadcast(owner, ownerToken, act, argsJson, callId, to)) {
                 return { id: callId, ok: false, error: '发送同步反向回调失败（Application 尚未就绪）' };
@@ -812,18 +907,38 @@ try {
         }
         if (typeof entry.code !== 'string') return { ok: false, owner: ownerId, error: 'invalid code' };
         var ownerToken = String(entry.ownerToken || '');
-        _runUnloadHooks(ownerId);
-        _tables[ownerId] = Object.create(null);
-        _unloadHooks[ownerId] = [];
+        // 1) Syntax pre-compile first: on syntax error leave the previous script state untouched.
+        var fn;
         try {
-            var fn = new Function('sx', entry.code);
+            fn = new Function('sx', entry.code);
+        } catch (eSyntax) {
+            var syntaxMsg = String(eSyntax && eSyntax.stack ? (eSyntax + '\n' + eSyntax.stack) : eSyntax);
+            _log(ownerId, 'frida ext syntax error: ' + syntaxMsg);
+            return { ok: false, owner: ownerId, error: syntaxMsg };
+        }
+        // 2) Tear down v1 BEFORE installing v2: sx.onUnload typically reverts Java hooks
+        // (implementation = null / Interceptor.revert), which would otherwise rip out v2's hooks.
+        _runUnloadHooks(ownerId);
+        // 3) Execute v2 into a staging table; commit only if top-level execution succeeds.
+        var stagingTables = Object.create(null);
+        var stagingHooks = [];
+        _tables[ownerId] = stagingTables;
+        _unloadHooks[ownerId] = stagingHooks;
+        try {
             fn(_createOwnerApi(ownerId, ownerToken));
-            return { ok: true, owner: ownerId, handlers: Object.keys(_tables[ownerId]) };
         } catch (e) {
+            for (var i = 0; i < stagingHooks.length; i++) {
+                try { stagingHooks[i](); }
+                catch (eUnload) { _log(ownerId, 'staging onUnload error: ' + eUnload); }
+            }
+            // v1 is already torn down and v2 failed midway: leave a clean unregistered state.
+            _tables[ownerId] = Object.create(null);
+            _unloadHooks[ownerId] = [];
             var errMsg = String(e && e.stack ? (e + '\n' + e.stack) : e);
             _log(ownerId, 'frida ext error: ' + errMsg);
             return { ok: false, owner: ownerId, error: errMsg };
         }
+        return { ok: true, owner: ownerId, handlers: Object.keys(_tables[ownerId]) };
     }
 
     function _reloadOwners(entries, replaceAll) {
@@ -920,7 +1035,9 @@ try {
                 });
                 return;
             }
-            if (!isBuiltin) {
+            // __reload also acknowledges before executing: it runs user onUnload() + new top-level code
+            // which can exceed the host's 450ms fast-ack window and wrongly trigger Root fallback.
+            if (!isBuiltin || name === '__reload') {
                 _sendFrame({ type: 'ack', id: id });
             }
             try {
@@ -947,7 +1064,9 @@ try {
 
     function _handleHostFrame(msg) {
         if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'cmd') {
+        if (msg.type === 'transport') {
+            _binderTransport = !!msg.binder;
+        } else if (msg.type === 'cmd') {
             _processCmd(msg.id, msg.method, msg.argsJson, msg.owner);
         } else if (msg.type === 'cb_reply') {
             var cid = String(msg.callId || '');
@@ -977,6 +1096,15 @@ try {
         try { _writeAliveNative(); } catch (e) {}
         if (_activeConn) _sendHello();
     }, 30);
+
+    // 20s 心跳：经 Unix Socket 通知 Java -> 宿主刷新 lastSeenMs（远小于 35s 存活窗口），
+    // 避免目标 App 空闲 35 秒后被误判离线。
+    setInterval(function () {
+        // Binder transport uses kernel linkToDeath for liveness; no heartbeat wakeups needed.
+        if (_activeConn && !_binderTransport) {
+            _sendFrame({ type: 'event', eventType: 'heartbeat', data: '' });
+        }
+    }, 20000);
 
     // 低频 60s 刷新 alive.json（仅作宿主重启后通过 su 重建元数据的兜底，极大降低闪存写放大）
     setInterval(function () {

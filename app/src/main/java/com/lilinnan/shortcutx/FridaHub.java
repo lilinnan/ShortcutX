@@ -88,6 +88,15 @@ public final class FridaHub {
         return FridaEventBroker.createSubscription(runToken, ownerScriptId, target, actionFilter);
     }
 
+    public static String createEventSubscription(String runToken, String ownerScriptId,
+                                                 String target, String actionFilter, boolean exclusive) {
+        return FridaEventBroker.createSubscription(runToken, ownerScriptId, target, actionFilter, exclusive);
+    }
+
+    public static void failCallbackTask(Context context, String taskId, String reason) {
+        FridaCallbackDispatcher.failCallbackTask(context, taskId, reason);
+    }
+
     public static JSONObject waitForSubscription(String subKey, int timeoutMs) {
         return FridaEventBroker.waitForSubscription(subKey, timeoutMs);
     }
@@ -119,6 +128,15 @@ public final class FridaHub {
      * {@code // @early} takes effect on the very first restart.
      */
     public static void syncEarlyMarkerAsync(Context context, String pkg) {
+        syncMarkersAsync(context, pkg);
+    }
+
+    /**
+     * Best-effort async pre-sync of both {@code .early} and {@code .processes} markers via Root so
+     * enabling {@code // @early} / {@code // @process :tools} takes effect even when a child process
+     * starts before the main process.
+     */
+    public static void syncMarkersAsync(Context context, String pkg) {
         if (context == null || pkg == null || pkg.trim().isEmpty()) return;
         final String trimmedPkg = pkg.trim();
         final Context app = context.getApplicationContext();
@@ -126,8 +144,55 @@ public final class FridaHub {
             MAINTENANCE_EXECUTOR.execute(() -> {
                 try {
                     boolean early = FridaStore.hasEarlyDirective(app, trimmedPkg);
-                    String rootDir = FridaEndpointRegistry.resolveRootDataDir(app, trimmedPkg);
-                    FridaRootShell.syncEarlyMarker(rootDir, early);
+                    java.util.List<String> processes = FridaStore.listDeclaredProcesses(app, trimmedPkg);
+                    for (String rootDir : runtimeRootDirs(app, trimmedPkg)) {
+                        FridaRootShell.syncEarlyMarker(rootDir, early);
+                        FridaRootShell.syncProcessesMarker(rootDir, processes);
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    /**
+     * R2-10: all known runtime root dirs for {@code pkg} across users (User 0 + Dual Apps User 999),
+     * falling back to the default root dir when no endpoint state has been recorded yet.
+     */
+    private static java.util.List<String> runtimeRootDirs(Context app, String pkg) {
+        java.util.LinkedHashSet<String> dirs = new java.util.LinkedHashSet<>();
+        String marker = "/files/" + FridaProtocol.DATA_DIR_NAME;
+        // Include every recorded endpoint state (main or child process, User 0 or User 999):
+        // child-process dataDirs look like <root>/proc_<suffix>, so strip back to the root dir.
+        for (FridaEndpointRegistry.EndpointState st : FridaEndpointRegistry.listStatesForPackage(app, pkg)) {
+            String d = st.dataDir;
+            if (d == null || d.isEmpty()) continue;
+            int idx = d.indexOf(marker);
+            if (idx > 0) {
+                int end = idx + marker.length();
+                dirs.add(d.length() > end && d.charAt(end) == '/' ? d.substring(0, end) : d);
+            }
+        }
+        dirs.add(FridaEndpointRegistry.resolveRootDataDir(app, pkg));
+        return new ArrayList<>(dirs);
+    }
+
+    /**
+     * Best-effort async cleanup of the target App's injected runtime directory (40MB gadget,
+     * config, markers, subprocess links, store) once no owner script targets {@code pkg} anymore.
+     */
+    public static void cleanupPackageRuntimeAsync(Context context, String pkg) {
+        if (context == null || pkg == null || pkg.trim().isEmpty()) return;
+        final String trimmedPkg = pkg.trim();
+        final Context app = context.getApplicationContext();
+        try {
+            MAINTENANCE_EXECUTOR.execute(() -> {
+                try {
+                    for (String rootDir : runtimeRootDirs(app, trimmedPkg)) {
+                        FridaRootShell.cleanupTargetRuntime(rootDir);
+                    }
+                    FridaEndpointRegistry.resetPackageState(app, trimmedPkg);
                 } catch (Throwable ignored) {
                 }
             });
@@ -138,13 +203,32 @@ public final class FridaHub {
     /** Memory-only liveness check (safe on UI thread). */
     public static boolean isAlive(Context context, String rawTarget) {
         FridaProtocol.Target t = FridaProtocol.parseTarget(rawTarget);
-        return t != null && FridaEndpointRegistry.isAliveInMemory(t.pkg, t.processName);
+        if (t == null) return false;
+        if (t.explicitProcess) return FridaEndpointRegistry.isAliveInMemory(t.pkg, t.processName);
+        return FridaEndpointRegistry.isAliveInMemory(t.pkg, t.processName)
+                || FridaEndpointRegistry.isAnyAliveInMemoryForPackage(t.pkg);
     }
 
     /** Full liveness check off UI thread. */
     public static boolean isAliveChecked(Context context, String rawTarget) {
         FridaProtocol.Target t = FridaProtocol.parseTarget(rawTarget);
-        return t != null && FridaEndpointRegistry.isAliveChecked(context, t.pkg, t.processName);
+        return t != null && isAliveChecked(context, t);
+    }
+
+    private static boolean isAliveChecked(Context context, FridaProtocol.Target t) {
+        if (!t.explicitProcess && FridaEndpointRegistry.isAnyAliveInMemoryForPackage(t.pkg)) {
+            return true;
+        }
+        if (FridaEndpointRegistry.isAliveChecked(context, t.pkg, t.processName)) return true;
+        if (t.explicitProcess) return false;
+        // Package-level target: also consider active child-process endpoints (e.g. scripts
+        // configured only with `// @process :tools`).
+        for (FridaEndpointRegistry.EndpointState st
+                : FridaEndpointRegistry.listStatesForPackage(context, t.pkg)) {
+            if (st.processName.equals(t.processName)) continue;
+            if (FridaEndpointRegistry.isAliveChecked(context, t.pkg, st.processName)) return true;
+        }
+        return false;
     }
 
     public static String statusJson(Context context, String ownerScriptId, String rawTarget) {
@@ -167,16 +251,59 @@ public final class FridaHub {
             out.put("scriptLength", script == null ? 0 : script.length());
             out.put("updatedAt", updatedAt);
 
-            boolean alive = t != null && FridaEndpointRegistry.isAliveChecked(context, pkg, proc);
+            boolean alive = t != null && isAliveChecked(context, t);
             FridaEndpointRegistry.EndpointState st = t == null ? null
                     : FridaEndpointRegistry.getState(context, pkg, proc);
+            // R2-10: package-level target with only child process alive (e.g. :tools): fall back to
+            // the first alive child endpoint so pid / lastSeen / handlers are not contradictory.
+            if (alive && t != null && !t.explicitProcess
+                    && (st == null || !FridaEndpointRegistry.isEndpointAlive(st))) {
+                for (FridaEndpointRegistry.EndpointState cand
+                        : FridaEndpointRegistry.listStatesForPackage(context, pkg)) {
+                    if (FridaEndpointRegistry.isEndpointAlive(cand)) {
+                        st = cand;
+                        break;
+                    }
+                }
+            }
+            long now = System.currentTimeMillis();
             out.put("alive", alive);
             out.put("pid", (alive && st != null) ? st.pid : 0);
             out.put("dataDir", t == null ? "" : FridaEndpointRegistry.resolveDataDir(context, pkg, proc));
             out.put("lastSeenAgoMs", (st == null || st.lastSeenMs <= 0)
-                    ? -1 : Math.max(0, System.currentTimeMillis() - st.lastSeenMs));
-            out.put("handlers", t == null ? new JSONArray()
-                    : FridaEndpointRegistry.handlersForOwner(context, pkg, proc, ownerScriptId));
+                    ? -1 : Math.max(0, now - st.lastSeenMs));
+            out.put("handlers", st == null ? new JSONArray()
+                    : FridaEndpointRegistry.handlersForState(st, ownerScriptId));
+            JSONArray procArr = new JSONArray();
+            if (t != null) {
+                java.util.LinkedHashSet<String> procNames = new java.util.LinkedHashSet<>();
+                if (t.explicitProcess) {
+                    procNames.add(proc);
+                } else {
+                    procNames.add(pkg);
+                    for (FridaEndpointRegistry.EndpointState cand
+                            : FridaEndpointRegistry.listStatesForPackage(context, pkg)) {
+                        procNames.add(cand.processName);
+                    }
+                }
+                for (String pname : procNames) {
+                    FridaEndpointRegistry.EndpointState ps =
+                            FridaEndpointRegistry.getState(context, pkg, pname);
+                    boolean pAlive = ps != null && FridaEndpointRegistry.isEndpointAlive(ps);
+                    if (pname.equals(proc) && t.explicitProcess) pAlive = alive;
+                    JSONObject po = new JSONObject();
+                    po.put("process", pname);
+                    po.put("alive", pAlive);
+                    po.put("pid", (pAlive && ps != null) ? ps.pid : 0);
+                    po.put("userId", ps == null ? 0 : ps.userId);
+                    po.put("lastSeenAgoMs", (ps == null || ps.lastSeenMs <= 0)
+                            ? -1 : Math.max(0, now - ps.lastSeenMs));
+                    JSONArray ph = FridaEndpointRegistry.handlersForState(ps, ownerScriptId);
+                    if (ph.length() > 0) po.put("handlers", ph);
+                    procArr.put(po);
+                }
+            }
+            out.put("processes", procArr);
             if (!alive) {
                 out.put("hint", "启动目标 App 后注入脚本才会就绪；请确认已在 LSPosed/Vector 中把 " + pkg + " 加入 ShortcutX 作用域");
             }
@@ -197,27 +324,75 @@ public final class FridaHub {
                     ? FridaStore.listPackagesForOwner(context, ownerScriptId)
                     : new JSONArray();
 
-            List<FridaProtocol.Target> targets = new ArrayList<>(packages.length());
+            // Collect every distinct process name per package: main process plus all child-process
+            // endpoints known to the registry, so child-only scripts report online too.
+            Map<String, java.util.LinkedHashSet<String>> procNamesByPkg = new java.util.LinkedHashMap<>();
+            List<FridaProtocol.Target> targets = new ArrayList<>();
             for (int i = 0; i < packages.length(); i++) {
                 String pkg = packages.getJSONObject(i).getString("pkg");
-                targets.add(new FridaProtocol.Target(pkg, pkg, false));
+                java.util.LinkedHashSet<String> procs = new java.util.LinkedHashSet<>();
+                procs.add(pkg);
+                for (FridaEndpointRegistry.EndpointState st
+                        : FridaEndpointRegistry.listStatesForPackage(context, pkg)) {
+                    procs.add(st.processName);
+                }
+                procNamesByPkg.put(pkg, procs);
+                for (String proc : procs) {
+                    targets.add(new FridaProtocol.Target(pkg, proc, !proc.equals(pkg)));
+                }
             }
             Map<String, Boolean> aliveMap = FridaEndpointRegistry.batchCheckAlive(context, targets);
+            long now = System.currentTimeMillis();
 
             for (int i = 0; i < packages.length(); i++) {
                 JSONObject p = packages.getJSONObject(i);
                 String pkg = p.getString("pkg");
-                String key = FridaProtocol.endpointKey(pkg, pkg);
-                boolean alive = Boolean.TRUE.equals(aliveMap.get(key));
-                FridaEndpointRegistry.EndpointState st = FridaEndpointRegistry.getState(context, pkg, pkg);
-                p.put("alive", alive);
-                p.put("pid", (alive && st != null) ? st.pid : 0);
-                p.put("lastSeenAgoMs", (st == null || st.lastSeenMs <= 0)
-                        ? -1 : Math.max(0, System.currentTimeMillis() - st.lastSeenMs));
-                JSONArray handlers = FridaEndpointRegistry.handlersForOwner(context, pkg, pkg, ownerScriptId);
-                if (handlers.length() > 0) {
-                    p.put("handlers", handlers);
+                java.util.LinkedHashSet<String> procs = procNamesByPkg.get(pkg);
+                boolean anyAlive = false;
+                int mainPid = 0;
+                int firstAlivePid = 0;
+                long latestSeen = -1L;
+                JSONArray mainHandlers = null;
+                JSONArray firstAliveHandlers = null;
+                JSONArray procArr = new JSONArray();
+                for (String proc : procs) {
+                    String key = FridaProtocol.endpointKey(pkg, proc);
+                    boolean alive = Boolean.TRUE.equals(aliveMap.get(key));
+                    FridaEndpointRegistry.EndpointState st = FridaEndpointRegistry.getState(context, pkg, proc);
+                    long seen = (st == null || st.lastSeenMs <= 0) ? -1 : Math.max(0, now - st.lastSeenMs);
+                    int pid = (alive && st != null) ? st.pid : 0;
+                    JSONArray handlers = FridaEndpointRegistry.handlersForState(st, ownerScriptId);
+                    JSONObject procObj = new JSONObject();
+                    procObj.put("process", proc);
+                    procObj.put("alive", alive);
+                    procObj.put("pid", pid);
+                    procObj.put("userId", st == null ? 0 : st.userId);
+                    procObj.put("lastSeenAgoMs", seen);
+                    if (handlers.length() > 0) procObj.put("handlers", handlers);
+                    procArr.put(procObj);
+                    if (seen >= 0 && (latestSeen < 0 || seen < latestSeen)) latestSeen = seen;
+                    if (alive) {
+                        anyAlive = true;
+                        if (firstAlivePid == 0) {
+                            firstAlivePid = pid;
+                            if (firstAliveHandlers == null || firstAliveHandlers.length() == 0) {
+                                firstAliveHandlers = handlers;
+                            }
+                        }
+                    }
+                    if (pkg.equals(proc)) {
+                        if (alive) mainPid = pid;
+                        mainHandlers = handlers;
+                    }
                 }
+                p.put("alive", anyAlive);
+                p.put("pid", mainPid != 0 ? mainPid : firstAlivePid);
+                p.put("lastSeenAgoMs", latestSeen);
+                p.put("processes", procArr);
+                JSONArray handlers = (mainHandlers != null && mainHandlers.length() > 0)
+                        ? mainHandlers
+                        : (firstAliveHandlers != null ? firstAliveHandlers : new JSONArray());
+                if (handlers.length() > 0) p.put("handlers", handlers);
             }
             out.put("ok", true);
             out.put("count", packages.length());
@@ -255,6 +430,7 @@ public final class FridaHub {
             out.put("javaBridgeAsset", bridgeAsset);
             out.put("bidirectional", true);
             out.put("framedSocketIpc", true);
+            out.put("binderChannel", true);
             out.put("multiProcess", true);
             out.put("hotReload", true);
             out.put("configured", FridaStore.countConfiguredPackages(context));

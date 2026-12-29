@@ -211,13 +211,10 @@ public final class ScriptPrefsXml {
             return;
         }
 
+        // POSIX rename(2) atomically replaces the target; never delete the target first.
         if (!tmp.renameTo(target)) {
-            if (target.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                target.delete();
-            }
             //noinspection ResultOfMethodCallIgnored
-            tmp.renameTo(target);
+            tmp.delete();
         }
     }
 }

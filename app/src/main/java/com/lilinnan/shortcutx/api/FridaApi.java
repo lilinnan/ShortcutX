@@ -74,6 +74,11 @@ public final class FridaApi {
      *   <li>Wildcard {@code "*"}: {@code fn(ev)} where {@code ev} (and {@code this}) is
      *       {@code { pkg, action, mode, callId, args, data }}.</li>
      * </ul>
+     *
+     * <p>Note: host scripts should keep top-level code side-effect free because every reverse
+     * callback re-executes the script body in a fresh Rhino scope; use {@code api.store} to share
+     * state across callbacks, and register listeners at top level so unhandled actions can be
+     * filtered statically without entering Rhino.</p>
      */
     public void on(String action, Object handler) {
         if (action == null || action.trim().isEmpty()) return;
@@ -98,8 +103,16 @@ public final class FridaApi {
     }
 
     public EventSubscription subscribe(String packageName, String actionFilter) {
+        return subscribe(packageName, actionFilter, false);
+    }
+
+    /**
+     * @param exclusive when {@code true}, events consumed by this subscription are NOT also
+     *                  dispatched to {@code api.frida.on} / {@code onFrida} handlers.
+     */
+    public EventSubscription subscribe(String packageName, String actionFilter, boolean exclusive) {
         String subKey = FridaHub.createEventSubscription(
-                mHost.runToken, mHost.scriptId, packageName, actionFilter);
+                mHost.runToken, mHost.scriptId, packageName, actionFilter, exclusive);
         return subKey == null ? null : new EventSubscription(mHost, subKey);
     }
 

@@ -3,6 +3,7 @@ package com.lilinnan.shortcutx.frida;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.AssetManager;
+import android.os.Process;
 import android.util.Log;
 import android.util.Xml;
 
@@ -173,7 +174,7 @@ public final class FridaStore {
             }
         }
         for (String p : removedPkgs) {
-            FridaHub.syncEarlyMarkerAsync(context, p);
+            FridaHub.cleanupPackageRuntimeAsync(context, p);
         }
     }
 
@@ -187,9 +188,16 @@ public final class FridaStore {
         return tokenEquals(getOwnerToken(context, ownerScriptId, pkg), ownerToken);
     }
 
+    /**
+     * R2-8: cheap stat-only non-empty check. {@link #setScriptForOwner} rejects blank scripts,
+     * so reverse-callback auth no longer re-reads the whole extension file from disk.
+     */
+    private static boolean isNonBlankScriptFile(File f) {
+        return f != null && f.isFile() && f.length() > 0;
+    }
+
     public static boolean hasOwnerScript(Context context, String ownerScriptId, String pkg) {
-        File f = getOwnerScriptFile(context, ownerScriptId, pkg);
-        return f != null && f.exists() && f.isFile() && f.length() > 0;
+        return isNonBlankScriptFile(getOwnerScriptFile(context, ownerScriptId, pkg));
     }
 
     public static File getOwnerInternalFile(Context context, String scriptId) {
@@ -271,7 +279,7 @@ public final class FridaStore {
         if (target == null) return;
         File parent = target.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) return;
-        File tmp = new File(target.getPath() + ".tmp");
+        File tmp = uniqueTmpFile(target);
         try (FileOutputStream fos = new FileOutputStream(tmp)) {
             XmlSerializer ser = Xml.newSerializer();
             ser.setOutput(fos, StandardCharsets.UTF_8.name());
@@ -300,12 +308,17 @@ public final class FridaStore {
                 tmp.delete();
             return;
         }
+        // POSIX rename(2) atomically replaces the target; never delete the target first.
         if (!tmp.renameTo(target)) {
-            if (target.exists()) //noinspection ResultOfMethodCallIgnored
-                target.delete();
             //noinspection ResultOfMethodCallIgnored
-            tmp.renameTo(target);
+            tmp.delete();
         }
+    }
+
+    private static File uniqueTmpFile(File target) {
+        File parent = target.getParentFile();
+        String name = target.getName() + "." + Process.myPid() + "." + System.nanoTime() + ".tmp";
+        return parent == null ? new File(name) : new File(parent, name);
     }
 
     public static File getOwnerScriptFile(Context context, String scriptId, String pkg) {
@@ -331,6 +344,10 @@ public final class FridaStore {
         if (!FridaProtocol.isValidPackageName(trimmedPkg)) {
             throw new IllegalArgumentException("无效的目标应用包名: " + trimmedPkg);
         }
+        String code = jsCode == null ? "" : jsCode;
+        if (code.trim().isEmpty()) {
+            throw new IllegalArgumentException("Frida 扩展脚本内容不能为空");
+        }
         File target = getOwnerScriptFile(context, scriptId, trimmedPkg);
         if (target == null) {
             throw new IllegalArgumentException("无效的 scriptId 或包名");
@@ -339,30 +356,36 @@ public final class FridaStore {
         if (dir != null && !dir.exists() && !dir.mkdirs()) {
             throw new IllegalStateException("无法创建目录: " + dir);
         }
-        File tmp = new File(target.getPath() + ".tmp");
+        File tmp = uniqueTmpFile(target);
         try (FileOutputStream fos = new FileOutputStream(tmp)) {
-            fos.write((jsCode == null ? "" : jsCode).getBytes(StandardCharsets.UTF_8));
+            fos.write(code.getBytes(StandardCharsets.UTF_8));
             fos.flush();
             try {
                 fos.getFD().sync();
             } catch (Throwable ignored) {
             }
-        }
-        if (!tmp.renameTo(target)) {
-            if (target.exists()) //noinspection ResultOfMethodCallIgnored
-                target.delete();
+        } catch (Throwable writeErr) {
             //noinspection ResultOfMethodCallIgnored
-            tmp.renameTo(target);
+            tmp.delete();
+            throw writeErr;
+        }
+        // POSIX rename(2) atomically replaces the target; never delete the target first.
+        if (!tmp.renameTo(target)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IllegalStateException("无法写入扩展脚本: " + target);
         }
         ensureOwnerToken(context, scriptId, trimmedPkg);
         ensureBridgeToken(context, trimmedPkg);
-        FridaHub.syncEarlyMarkerAsync(context, trimmedPkg);
+        FridaHub.syncMarkersAsync(context, trimmedPkg);
     }
 
     public static String getScriptForOwner(Context context, String scriptId, String pkg) {
         File f = getOwnerScriptFile(context, scriptId, pkg);
         if (f == null || !f.exists() || !f.isFile()) return null;
-        return readFileUtf8(f);
+        String code = readFileUtf8(f);
+        if (code == null || code.trim().isEmpty()) return null;
+        return code;
     }
 
     /**
@@ -376,7 +399,12 @@ public final class FridaStore {
         boolean deleted = f != null && f.exists() && f.delete();
         if (!trimmedPkg.isEmpty()) {
             cleanupOrphanBridgeToken(context, trimmedPkg);
-            FridaHub.syncEarlyMarkerAsync(context, trimmedPkg);
+            if (hasAnyOwnerForPackage(context, trimmedPkg)) {
+                FridaHub.syncMarkersAsync(context, trimmedPkg);
+            } else {
+                // Last owner script removed: clean the target App's injected runtime dir.
+                FridaHub.cleanupPackageRuntimeAsync(context, trimmedPkg);
+            }
         }
         return deleted;
     }
@@ -395,8 +423,9 @@ public final class FridaStore {
             if (!name.startsWith(EXT_FILE_PREFIX) || !name.endsWith(".js")) continue;
             String pkg = name.substring(EXT_FILE_PREFIX.length(), name.length() - 3);
             if (pkg.isEmpty()) continue;
+            if (f.length() <= 0) continue;
             String code = readFileUtf8(f);
-            if (code != null) {
+            if (code != null && !code.trim().isEmpty()) {
                 out.put(pkg, code);
             }
         }
@@ -417,6 +446,7 @@ public final class FridaStore {
             if (!name.startsWith(EXT_FILE_PREFIX) || !name.endsWith(".js")) continue;
             String pkg = name.substring(EXT_FILE_PREFIX.length(), name.length() - 3);
             if (pkg.isEmpty()) continue;
+            if (!isNonBlankScriptFile(f)) continue;
             JSONObject out = new JSONObject();
             try {
                 out.put("pkg", pkg);
@@ -439,7 +469,7 @@ public final class FridaStore {
         for (File sd : scriptDirs) {
             if (!sd.isDirectory()) continue;
             File f = new File(sd, EXT_FILE_PREFIX + safePkg + ".js");
-            if (f.isFile() && f.length() > 0) return true;
+            if (isNonBlankScriptFile(f)) return true;
         }
         return false;
     }
@@ -457,7 +487,8 @@ public final class FridaStore {
                     for (File f : files) {
                         if (!f.isFile()) continue;
                         String name = f.getName();
-                        if (name.startsWith(EXT_FILE_PREFIX) && name.endsWith(".js") && f.length() > 0) {
+                        if (name.startsWith(EXT_FILE_PREFIX) && name.endsWith(".js")
+                                && isNonBlankScriptFile(f)) {
                             String pkg = name.substring(EXT_FILE_PREFIX.length(), name.length() - 3);
                             if (!pkg.isEmpty()) pkgs.add(pkg);
                         }
@@ -555,11 +586,13 @@ public final class FridaStore {
                     outAllProcesses.addAll(dir.processes);
                 }
             }
-            if (!matchesProcess(trimmedPkg, processName, dir.processes)) {
-                continue;
-            }
+            // The .early marker lives in the shared rootDir, so ANY script requesting @early
+            // (even one targeting only a child process) must keep it enabled for every process.
             if (dir.early && outEarly != null && outEarly.length > 0) {
                 outEarly[0] = true;
+            }
+            if (!matchesProcess(trimmedPkg, processName, dir.processes)) {
+                continue;
             }
             String ownerId = sd.getName();
             String ownerToken = ensureOwnerToken(context, ownerId, trimmedPkg);
@@ -651,11 +684,67 @@ public final class FridaStore {
         return new BuiltPayload(fullScript, earlyFlag[0], new ArrayList<>(allProcs), owners.length());
     }
 
-    /** Checks if any configured script for {@code pkg} requests {@code // @early}. */
+    /**
+     * Checks if any configured script for {@code pkg} requests {@code // @early}.
+     * Scans every non-empty owner file regardless of its {@code @process} filter, so a script
+     * targeting only a child process (e.g. {@code // @early} + {@code // @process :tools}) is
+     * not deleted from {@code .early} by the main-process handshake.
+     */
     public static boolean hasEarlyDirective(Context context, String pkg) {
-        boolean[] early = new boolean[]{false};
-        buildOwnerBundle(context, pkg, pkg, early, null);
-        return early[0];
+        if (context == null || pkg == null || pkg.trim().isEmpty()) return false;
+        String trimmedPkg = pkg.trim();
+        String safePkg = trimmedPkg.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (safePkg.isEmpty()) return false;
+        File filesDir = context.getFilesDir();
+        if (filesDir == null || !filesDir.isDirectory()) return false;
+        File[] scriptDirs = filesDir.listFiles();
+        if (scriptDirs == null) return false;
+        for (File sd : scriptDirs) {
+            if (sd == null || !sd.isDirectory()) continue;
+            File extFile = new File(sd, EXT_FILE_PREFIX + safePkg + ".js");
+            if (extFile.length() <= 0) continue;
+            // Single read: check blank + parse directives from the same string.
+            String code = readFileUtf8(extFile);
+            if (code == null || code.trim().isEmpty()) continue;
+            if (parseHeaderDirectives(code).early) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Lists all process specs declared by owner scripts of {@code pkg} (no process filtering),
+     * used to pre-sync the target App's {@code .processes} marker via Root.
+     */
+    public static List<String> listDeclaredProcesses(Context context, String pkg) {
+        List<String> out = new ArrayList<>();
+        if (context == null || pkg == null || pkg.trim().isEmpty()) return out;
+        String trimmedPkg = pkg.trim();
+        String safePkg = trimmedPkg.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (safePkg.isEmpty()) return out;
+        File filesDir = context.getFilesDir();
+        if (filesDir == null || !filesDir.isDirectory()) return out;
+        File[] scriptDirs = filesDir.listFiles();
+        if (scriptDirs == null) return out;
+        Set<String> specs = new LinkedHashSet<>();
+        boolean anyScript = false;
+        for (File sd : scriptDirs) {
+            if (sd == null || !sd.isDirectory()) continue;
+            File extFile = new File(sd, EXT_FILE_PREFIX + safePkg + ".js");
+            if (extFile.length() <= 0) continue;
+            // Single read: check blank + parse directives from the same string.
+            String code = readFileUtf8(extFile);
+            if (code == null || code.trim().isEmpty()) continue;
+            anyScript = true;
+            HeaderDirectives dir = parseHeaderDirectives(code);
+            if (dir.processes.isEmpty()) {
+                specs.add(trimmedPkg);
+            } else {
+                specs.addAll(dir.processes);
+            }
+        }
+        if (anyScript && specs.isEmpty()) specs.add(trimmedPkg);
+        out.addAll(specs);
+        return out;
     }
 
     private static String readFileUtf8(File file) {

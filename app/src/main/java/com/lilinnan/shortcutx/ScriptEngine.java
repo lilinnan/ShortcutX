@@ -45,24 +45,113 @@ public final class ScriptEngine {
     );
     private static final Set<String> RUNNING_SCRIPTS = ConcurrentHashMap.newKeySet();
 
+    /**
+     * Statically extracted reverse-callback listener info: explicit {@code api.frida.on("x", fn)}
+     * action names plus wildcard flags ({@code "*"}, {@code onFrida}, or a dynamic expression).
+     */
+    public static final class CallbackHint {
+        public static final CallbackHint NONE = new CallbackHint(
+                java.util.Collections.<String>emptySet(), false, false);
+        final java.util.Set<String> actions;
+        final boolean wildcard;
+        public final boolean hasAnyHandler;
+
+        CallbackHint(java.util.Set<String> actions, boolean wildcard, boolean hasAnyHandler) {
+            this.actions = actions;
+            this.wildcard = wildcard;
+            this.hasAnyHandler = hasAnyHandler;
+        }
+
+        public boolean accepts(String action) {
+            if (!hasAnyHandler) return false;
+            if (wildcard) return true;
+            return action != null && actions.contains(action);
+        }
+    }
+
     private static final class CompiledEntry {
         final String code;
         final Script script;
-        final boolean hasCallbackHint;
+        final CallbackHint hint;
 
-        CompiledEntry(String code, Script script, boolean hasCallbackHint) {
+        CompiledEntry(String code, Script script, CallbackHint hint) {
             this.code = code;
             this.script = script;
-            this.hasCallbackHint = hasCallbackHint;
+            this.hint = hint;
         }
     }
 
     private static final Map<String, CompiledEntry> COMPILED_CACHE = new ConcurrentHashMap<>();
-    private static final Pattern CALLBACK_HINT_PATTERN = Pattern.compile(
-            "api\\s*\\.\\s*frida\\s*\\.\\s*on\\s*\\(|\\bfunction\\s+onFrida\\s*\\(");
-    private static final Pattern JS_COMMENTS_PATTERN = Pattern.compile(
-            "//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/");
+    /** Intake-stage hint cache (evicted together with compiled cache on script update/delete). */
+    private static final Map<String, CallbackHint> HINT_CACHE = new ConcurrentHashMap<>();
+    private static final Pattern CALLBACK_ANY_PATTERN = Pattern.compile(
+            "api\\s*\\.\\s*frida\\s*\\.\\s*on\\s*\\(");
+    private static final Pattern CALLBACK_LITERAL_PATTERN = Pattern.compile(
+            "api\\s*\\.\\s*frida\\s*\\.\\s*on\\s*\\(\\s*(['\"])([^'\"\\r\\n]*)\\1");
+    private static final Pattern ON_FRIDA_FN_PATTERN = Pattern.compile("\\bfunction\\s+onFrida\\s*\\(");
     private static volatile ScriptableObject sSealedStdObjects;
+
+    /**
+     * R2-11: strips JS line/block comments while respecting single/double/template string
+     * literals and backslash escapes. (A naive {@code //...} regex corrupts strings containing
+     * {@code "/*"} or {@code "https://"}, which could hide valid {@code api.frida.on(...)} code.)
+     */
+    static String stripJsComments(String code) {
+        if (code == null || code.isEmpty()) return "";
+        int n = code.length();
+        StringBuilder out = new StringBuilder(n);
+        int i = 0;
+        char quote = 0;
+        while (i < n) {
+            char c = code.charAt(i);
+            if (quote != 0) {
+                out.append(c);
+                if (c == '\\' && i + 1 < n) {
+                    out.append(code.charAt(i + 1));
+                    i += 2;
+                    continue;
+                }
+                if (c == quote) quote = 0;
+                i++;
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < n) {
+                char next = code.charAt(i + 1);
+                if (next == '/') {
+                    i += 2;
+                    while (i < n && code.charAt(i) != '\n' && code.charAt(i) != '\r') i++;
+                    out.append(' ');
+                    continue;
+                }
+                if (next == '*') {
+                    i += 2;
+                    boolean closed = false;
+                    while (i + 1 < n) {
+                        char a = code.charAt(i);
+                        if (a == '*' && code.charAt(i + 1) == '/') {
+                            i += 2;
+                            closed = true;
+                            break;
+                        }
+                        if (a == '\n' || a == '\r') out.append(a);
+                        i++;
+                    }
+                    if (!closed) i = n;
+                    out.append(' ');
+                    continue;
+                }
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
 
     private static Scriptable newLightScope(org.mozilla.javascript.Context rhino) {
         try {
@@ -94,32 +183,68 @@ public final class ScriptEngine {
         }
     }
 
-    private static boolean detectCallbackHint(String code) {
-        if (code == null || code.isEmpty()) return false;
-        String stripped = JS_COMMENTS_PATTERN.matcher(code).replaceAll(" ");
-        return CALLBACK_HINT_PATTERN.matcher(stripped).find();
+    private static CallbackHint detectCallbackHint(String code) {
+        if (code == null || code.isEmpty()) return CallbackHint.NONE;
+        String stripped = stripJsComments(code);
+        int anyCount = 0;
+        int literalCount = 0;
+        java.util.Set<String> actions = new java.util.HashSet<>();
+        boolean wildcard = ON_FRIDA_FN_PATTERN.matcher(stripped).find();
+        java.util.regex.Matcher anyMatcher = CALLBACK_ANY_PATTERN.matcher(stripped);
+        while (anyMatcher.find()) anyCount++;
+        java.util.regex.Matcher litMatcher = CALLBACK_LITERAL_PATTERN.matcher(stripped);
+        while (litMatcher.find()) {
+            literalCount++;
+            String act = litMatcher.group(2).trim();
+            if ("*".equals(act)) wildcard = true;
+            else if (!act.isEmpty()) actions.add(act);
+        }
+        // Any api.frida.on( call whose first argument is not a string literal is dynamic → wildcard.
+        if (anyCount > literalCount) wildcard = true;
+        boolean hasAny = anyCount > 0 || wildcard;
+        if (!hasAny) return CallbackHint.NONE;
+        return new CallbackHint(java.util.Collections.unmodifiableSet(actions), wildcard, true);
     }
 
     public static boolean isRunning(String scriptId) {
         return scriptId != null && RUNNING_SCRIPTS.contains(scriptId);
     }
 
+    /**
+     * Resolves the callback hint without touching disk once cached (cache is invalidated on
+     * {@link #evictCompiledCache(String)} from ScriptStore upsert/delete).
+     */
+    public static CallbackHint getCallbackHint(Context context, String scriptId) {
+        if (scriptId == null || scriptId.isEmpty()) return CallbackHint.NONE;
+        CallbackHint cached = HINT_CACHE.get(scriptId);
+        if (cached != null) return cached;
+        CompiledEntry ce = COMPILED_CACHE.get(scriptId);
+        if (ce != null) {
+            HINT_CACHE.put(scriptId, ce.hint);
+            return ce.hint;
+        }
+        ScriptItem item = ScriptStore.findById(context, scriptId);
+        if (item == null || item.code == null || item.code.isEmpty()) return CallbackHint.NONE;
+        CallbackHint hint = detectCallbackHint(item.code);
+        HINT_CACHE.put(scriptId, hint);
+        return hint;
+    }
+
     /** Fast check indicating whether a script declares any reverse Frida callback handler. */
     public static boolean hasCallbackHandlerHint(Context context, String scriptId) {
-        if (scriptId == null || scriptId.isEmpty()) return false;
-        ScriptItem item = ScriptStore.findById(context, scriptId);
-        if (item == null || item.code == null || item.code.isEmpty()) return false;
-        CompiledEntry cached = COMPILED_CACHE.get(scriptId);
-        if (cached != null && item.code.equals(cached.code)) {
-            return cached.hasCallbackHint;
-        }
-        return detectCallbackHint(item.code);
+        return getCallbackHint(context, scriptId).hasAnyHandler;
+    }
+
+    /** True when an {@code sx.emit} action should be dispatched into Rhino for this script. */
+    public static boolean acceptsFridaCallback(Context context, String scriptId, String action) {
+        return getCallbackHint(context, scriptId).accepts(action);
     }
 
     /** Evicts cached compiled Rhino bytecode when a script is updated or deleted. */
     public static void evictCompiledCache(String scriptId) {
         if (scriptId != null) {
             COMPILED_CACHE.remove(scriptId);
+            HINT_CACHE.remove(scriptId);
         }
     }
 
@@ -131,7 +256,8 @@ public final class ScriptEngine {
                 return cached.script;
             }
             Script compiled = rhino.compileString(safeCode, scriptId + ".js", 1, null);
-            boolean hint = detectCallbackHint(safeCode);
+            CallbackHint hint = detectCallbackHint(safeCode);
+            HINT_CACHE.put(scriptId, hint);
             COMPILED_CACHE.put(scriptId, new CompiledEntry(safeCode, compiled, hint));
             return compiled;
         }
@@ -431,13 +557,24 @@ public final class ScriptEngine {
     ) {
         FridaCallbackResult res = new FridaCallbackResult();
         long start = System.currentTimeMillis();
-        ScriptItem item = ScriptStore.findById(context, ownerScriptId);
-        if (item == null) {
-            res.ok = false;
-            res.error = "未找到脚本: " + ownerScriptId;
-            res.elapsedMs = System.currentTimeMillis() - start;
-            return res;
+        // Cache-first: compiled entry already holds the source, so steady-state callbacks never
+        // do the synchronized ScriptStore disk read.
+        String callbackCode = null;
+        CompiledEntry cachedEntry = COMPILED_CACHE.get(ownerScriptId);
+        if (cachedEntry != null) {
+            callbackCode = cachedEntry.code;
+        } else {
+            ScriptItem item = ScriptStore.findById(context, ownerScriptId);
+            if (item == null) {
+                res.ok = false;
+                res.error = "未找到脚本: " + ownerScriptId;
+                res.elapsedMs = System.currentTimeMillis() - start;
+                return res;
+            }
+            callbackCode = item.code == null ? "" : item.code;
         }
+        final String ownerScriptIdFinal = ownerScriptId;
+        final String ownerCodeFinal = callbackCode;
 
         final StringBuilder captured = new StringBuilder();
         final String runToken = ownerScriptId + "_cb_" + System.nanoTime();
@@ -463,7 +600,7 @@ public final class ScriptEngine {
             rhino.setWrapFactory(wrapFactory);
 
             Scriptable scope = newLightScope(rhino);
-            ScriptApi api = new ScriptApi(context, item.id, runToken, scope) {
+            ScriptApi api = new ScriptApi(context, ownerScriptIdFinal, runToken, scope) {
                 @Override
                 public void log(String message) {
                     if (captured.length() > 0) captured.append('\n');
@@ -473,7 +610,7 @@ public final class ScriptEngine {
             };
             ScriptableObject.putProperty(scope, "api", org.mozilla.javascript.Context.javaToJS(api, scope));
 
-            Script compiled = getOrCompile(rhino, item.id, item.code);
+            Script compiled = getOrCompile(rhino, ownerScriptIdFinal, ownerCodeFinal);
             compiled.exec(rhino, scope);
 
             JSONArray parsedArgs;
@@ -505,7 +642,7 @@ public final class ScriptEngine {
             String triggerAction = "call".equals(mode) ? "frida_callback" : "frida_event";
             Scriptable ctxObj = rhino.newObject(scope);
             ScriptableObject.putProperty(ctxObj, "triggerAction", triggerAction);
-            ScriptableObject.putProperty(ctxObj, "functionId", item.id);
+            ScriptableObject.putProperty(ctxObj, "functionId", ownerScriptIdFinal);
             ScriptableObject.putProperty(ctxObj, "isScreenLocked", isScreenLocked);
             ScriptableObject.putProperty(ctxObj, "foregroundApp", pkg == null ? "" : pkg);
             ScriptableObject.putProperty(ctxObj, "sharedText", "");
@@ -543,10 +680,10 @@ public final class ScriptEngine {
                 }
                 res.ok = false;
                 res.handled = false;
-                res.error = "脚本 [" + item.id + "] 未注册 Frida 回调处理函数: " + action
+                res.error = "脚本 [" + ownerScriptIdFinal + "] 未注册 Frida 回调处理函数: " + action
                         + "（请使用 api.frida.on(\"" + action + "\", fn) 或 function onFrida(ctx)）";
                 res.output = captured.toString();
-                ScriptStore.appendLog(context, "Frida 回调未匹配 [" + item.id + " <- " + pkg + "] " + action);
+                ScriptStore.appendLog(context, "Frida 回调未匹配 [" + ownerScriptIdFinal + " <- " + pkg + "] " + action);
                 return res;
             }
 
@@ -559,14 +696,14 @@ public final class ScriptEngine {
             res.ok = false;
             res.error = "第 " + re.lineNumber() + " 行: " + re.details();
             res.output = captured.toString();
-            String msg = "Frida 回调异常 [" + item.id + " <- " + pkg + "#" + action + "] " + res.error;
+            String msg = "Frida 回调异常 [" + ownerScriptIdFinal + " <- " + pkg + "#" + action + "] " + res.error;
             Log.e(TAG, msg, re);
             ScriptStore.appendLog(context, msg);
         } catch (Throwable t) {
             res.ok = false;
             res.error = t.getMessage() == null ? String.valueOf(t) : t.getMessage();
             res.output = captured.toString();
-            String msg = "Frida 回调异常 [" + item.id + " <- " + pkg + "#" + action + "]: " + res.error;
+            String msg = "Frida 回调异常 [" + ownerScriptIdFinal + " <- " + pkg + "#" + action + "]: " + res.error;
             Log.e(TAG, msg, t);
             ScriptStore.appendLog(context, msg);
         } finally {

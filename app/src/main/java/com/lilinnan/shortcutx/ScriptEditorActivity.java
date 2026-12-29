@@ -301,6 +301,7 @@ public class ScriptEditorActivity extends BaseActivity {
             List<String> opts = new ArrayList<>();
             final boolean shareOn = mFridaPkg == null && ScriptStore.isShareEnabled(this, mScriptId);
             if (mFridaPkg != null) {
+                opts.add("热重载到目标 App");
                 opts.add("移除扩展脚本");
             } else {
                 if (ScriptStore.hasSettingsFunction(curCode)) opts.add("脚本设置");
@@ -312,7 +313,31 @@ public class ScriptEditorActivity extends BaseActivity {
             final String[] items = opts.toArray(new String[0]);
             GlassDialog.showMenu(this, null, items, which -> {
                 String choice = items[which];
-                if ("移除扩展脚本".equals(choice)) {
+                if ("热重载到目标 App".equals(choice)) {
+                    saveCurrent(false);
+                    final String pkg = mFridaPkg;
+                    final String ownerId = mFridaOwnerScriptId;
+                    if (pkg == null || ownerId == null) return;
+                    mConsolePanel.setVisibility(View.VISIBLE);
+                    mConsoleHeader.setText("热重载 · " + pkg);
+                    mConsoleHeader.setTextColor(ThemeManager.accent(mLight));
+                    mConsoleBody.setText("正在热重载...");
+                    mConsoleBody.setTextColor(ThemeManager.textMuted(mLight));
+                    new Thread(() -> {
+                        final String resp = FridaHub.reload(this, ownerId, pkg, 5000);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            mConsoleBody.setText(resp);
+                            mConsoleBody.setTextColor(ThemeManager.textPrimary(mLight));
+                            boolean ok = false;
+                            try {
+                                ok = new org.json.JSONObject(resp).optBoolean("ok", false);
+                            } catch (Throwable ignored) {
+                            }
+                            Toast.makeText(this, ok ? "热重载成功" : "热重载失败（详见控制台）", Toast.LENGTH_SHORT).show();
+                        });
+                    }, "frida-hot-reload").start();
+                } else if ("移除扩展脚本".equals(choice)) {
                     GlassDialog.showConfirm(this, "移除扩展脚本", "确定移除 " + mFridaPkg + " 的 Frida 扩展脚本？", "移除", true, () -> {
                         if (mFridaOwnerScriptId != null) {
                             com.lilinnan.shortcutx.frida.FridaStore.removeScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg);
@@ -505,7 +530,7 @@ public class ScriptEditorActivity extends BaseActivity {
                 }
                 com.lilinnan.shortcutx.frida.FridaStore.setScriptForOwner(this, mFridaOwnerScriptId, mFridaPkg, code);
                 if (showToast) {
-                    Toast.makeText(this, "已保存（重启目标 App 生效）", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "已保存（可点击右上角菜单热重载，或重启目标 App 生效）", Toast.LENGTH_SHORT).show();
                 }
             } catch (Throwable t) {
                 Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();

@@ -129,7 +129,7 @@ public final class FridaRpcClient {
         }
     }
 
-    private static void handleReplyBroadcast(Context app, Intent intent) {
+    static void handleReplyBroadcast(Context app, Intent intent) {
         if (intent == null || !FridaProtocol.ACTION_REPLY.equals(intent.getAction())) return;
         final String pkg = FridaProtocol.safeTrim(intent.getStringExtra("pkg"));
         final String token = intent.getStringExtra("token");
@@ -140,7 +140,7 @@ public final class FridaRpcClient {
         final String id = FridaProtocol.safeTrim(intent.getStringExtra("id"));
         if (id.isEmpty()) return;
         final String processName = FridaProtocol.normalizeProcessName(pkg, intent.getStringExtra("process"));
-        FridaEndpointRegistry.touchSeen(pkg, processName);
+        FridaEndpointRegistry.touchSeen(pkg, processName, intent.getIntExtra("userId", -1));
 
         final Pending p = PENDING.get(id);
         if (p == null || !p.pkg.equals(pkg) || !FridaProtocol.tokenEquals(p.token, token)) return;
@@ -159,14 +159,23 @@ public final class FridaRpcClient {
             p.markAck();
             try {
                 REPLY_IO_EXECUTOR.execute(() -> {
-                    String path = FridaEndpointRegistry.outboxDir(app, pkg, p.processName) + "/" + replyFile;
-                    String content = FridaRootShell.readAndDeleteFile(path);
-                    if (content != null && !content.isEmpty()) {
-                        p.complete(content.trim());
+                    try {
+                        String path = FridaEndpointRegistry.outboxDir(app, pkg, p.processName) + "/" + replyFile;
+                        String content = FridaRootShell.readAndDeleteFile(path);
+                        if (content != null && !content.isEmpty()) {
+                            p.complete(content.trim());
+                        } else {
+                            // Wake the caller immediately instead of blocking until the full timeout.
+                            p.complete(errorJson("读取大回包文件失败（" + replyFile
+                                    + "）：可能已被清理、Root 不可用或目标进程已退出"));
+                        }
+                    } catch (Throwable t) {
+                        p.complete(errorJson("读取大回包文件异常: " + t.getMessage()));
                     }
                 });
             } catch (RejectedExecutionException ree) {
                 Log.w(TAG, "REPLY_IO_EXECUTOR saturated for replyFile read");
+                p.complete(errorJson("宿主大回包读取线程池繁忙，请稍后重试"));
             }
             return;
         }
@@ -203,6 +212,76 @@ public final class FridaRpcClient {
             return errorJson("未找到 " + target.pkg + " 的 Frida 通信令牌，请先保存脚本并启动目标 App");
         }
 
+        // Package-level hot reload fans out to every active endpoint (main + child processes) so
+        // subprocess-only scripts are reloaded too. Explicit "pkg:suffix" targets reload only that one.
+        if (!target.explicitProcess) {
+            java.util.List<FridaEndpointRegistry.EndpointState> active =
+                    FridaEndpointRegistry.activeStatesForPackage(app, target.pkg);
+            if (active.isEmpty()) {
+                // Host may have restarted recently (memory empty) while target endpoints are still
+                // alive; fall back to a root-verified check of persisted endpoints.
+                java.util.LinkedHashMap<String, FridaEndpointRegistry.EndpointState> verified =
+                        new java.util.LinkedHashMap<>();
+                for (FridaEndpointRegistry.EndpointState st
+                        : FridaEndpointRegistry.listStatesForPackage(app, target.pkg)) {
+                    if (verified.containsKey(st.processName)) continue;
+                    if (FridaEndpointRegistry.isAliveChecked(app, st.pkg, st.processName)) {
+                        verified.put(st.processName, st);
+                    }
+                }
+                active = new java.util.ArrayList<>(verified.values());
+            }
+            boolean hasNonMain = false;
+            for (FridaEndpointRegistry.EndpointState st : active) {
+                if (!st.processName.equals(target.pkg)) {
+                    hasNonMain = true;
+                    break;
+                }
+            }
+            if (hasNonMain) {
+                JSONObject merged = new JSONObject();
+                JSONArray results = new JSONArray();
+                boolean allOk = true;
+                try {
+                    for (FridaEndpointRegistry.EndpointState st : active) {
+                        FridaProtocol.Target sub = new FridaProtocol.Target(
+                                target.pkg, st.processName, !st.processName.equals(target.pkg));
+                        String resp = reloadSingle(app, ownerScriptId, sub, timeoutMs);
+                        boolean ok = false;
+                        try {
+                            ok = new JSONObject(resp).optBoolean("ok", false);
+                        } catch (Throwable ignored) {
+                        }
+                        if (!ok) allOk = false;
+                        JSONObject item = new JSONObject();
+                        item.put("process", st.processName);
+                        item.put("userId", st.userId);
+                        try {
+                            item.put("response", new JSONObject(resp));
+                        } catch (Throwable t) {
+                            item.put("response", resp);
+                        }
+                        results.put(item);
+                    }
+                    merged.put("ok", allOk);
+                    merged.put("multiProcess", true);
+                    merged.put("reloaded", results.length());
+                    merged.put("results", results);
+                } catch (Throwable t) {
+                    try {
+                        merged.put("ok", false);
+                        merged.put("error", String.valueOf(t.getMessage()));
+                    } catch (Exception ignored) {
+                    }
+                }
+                return merged.toString();
+            }
+        }
+        return reloadSingle(app, ownerScriptId, target, timeoutMs);
+    }
+
+    private static String reloadSingle(Context app, String ownerScriptId,
+                                       FridaProtocol.Target target, int timeoutMs) {
         boolean scopedToOwner = ownerScriptId != null && !ownerScriptId.trim().isEmpty();
         JSONArray owners = scopedToOwner
                 ? FridaStore.buildSingleOwnerBundle(app, ownerScriptId.trim(), target.pkg, target.processName)
@@ -261,20 +340,39 @@ public final class FridaRpcClient {
         PENDING.put(id, pending);
         final long deadline = System.currentTimeMillis() + timeout;
         try {
-            if (normalizedArgs.length() <= FridaProtocol.INLINE_PAYLOAD_LIMIT) {
-                try {
-                    Intent cmd = new Intent(FridaProtocol.ACTION_CMD);
-                    cmd.setPackage(target.pkg);
-                    cmd.putExtra("token", bridgeToken);
-                    cmd.putExtra("pkg", target.pkg);
-                    cmd.putExtra("process", target.processName);
-                    cmd.putExtra("id", id);
-                    cmd.putExtra("owner", ownerScriptId);
-                    cmd.putExtra("method", method);
-                    cmd.putExtra("args", normalizedArgs);
-                    app.sendBroadcast(cmd);
-                } catch (Throwable t) {
-                    Log.w(TAG, "sendBroadcast failed: " + t.getMessage());
+            JSONObject cmdFrame = null;
+            try {
+                cmdFrame = new JSONObject();
+                cmdFrame.put("type", "cmd");
+                cmdFrame.put("id", id);
+                cmdFrame.put("owner", ownerScriptId);
+                cmdFrame.put("method", method);
+                cmdFrame.put("argsJson", normalizedArgs);
+            } catch (Exception ignored) {
+            }
+            if (cmdFrame == null) return errorJson("构造调用帧失败");
+
+            boolean viaBinder = false;
+            boolean isInline = normalizedArgs.length() <= FridaProtocol.INLINE_PAYLOAD_LIMIT;
+            if (isInline) {
+                // A-1: direct oneway Binder delivery to the target process (zero broadcast).
+                viaBinder = FridaBinderChannel.sendTargetFrame(
+                        app, target.pkg, target.processName, cmdFrame, null);
+                if (!viaBinder) {
+                    try {
+                        Intent cmd = new Intent(FridaProtocol.ACTION_CMD);
+                        cmd.setPackage(target.pkg);
+                        cmd.putExtra("token", bridgeToken);
+                        cmd.putExtra("pkg", target.pkg);
+                        cmd.putExtra("process", target.processName);
+                        cmd.putExtra("id", id);
+                        cmd.putExtra("owner", ownerScriptId);
+                        cmd.putExtra("method", method);
+                        cmd.putExtra("args", normalizedArgs);
+                        app.sendBroadcast(cmd);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "sendBroadcast failed: " + t.getMessage());
+                    }
                 }
 
                 long waitMs = Math.min(FAST_ACK_WAIT_MS, Math.max(1, deadline - System.currentTimeMillis()));
@@ -282,23 +380,41 @@ public final class FridaRpcClient {
                 String resp = pending.result.get();
                 if (resp != null) return resp;
 
-                if (pending.acked.get()) {
+                if (pending.acked.get() || viaBinder) {
                     long remaining = deadline - System.currentTimeMillis();
                     if (remaining > 0) {
                         pending.resultLatch.await(remaining, TimeUnit.MILLISECONDS);
                     }
                     String finalResp = pending.result.get();
                     if (finalResp != null) return finalResp;
-                    String fileResp = FridaRootShell.readAndDeleteFile(
-                            FridaEndpointRegistry.outboxDir(app, target.pkg, target.processName)
-                                    + "/reply_" + id + ".json");
-                    if (fileResp != null && !fileResp.isEmpty()) return fileResp.trim();
+                    if (!viaBinder) {
+                        String fileResp = FridaRootShell.readAndDeleteFile(
+                                FridaEndpointRegistry.outboxDir(app, target.pkg, target.processName)
+                                        + "/reply_" + id + ".json");
+                        if (fileResp != null && !fileResp.isEmpty()) return fileResp.trim();
+                    }
                     return errorJson("目标进程 [" + target.processName + "] 已受理调用但 " + timeout
                             + "ms 内未返回结果（处理函数耗时过长，或执行途中被系统冻结）");
                 }
+            } else {
+                // Large payload: stream args over a PFD pipe through Binder (no disk / Root), with
+                // the legacy Root inbox file as fallback when no Binder channel is available.
+                viaBinder = FridaBinderChannel.sendTargetFrame(
+                        app, target.pkg, target.processName, cmdFrame, "argsJson");
             }
 
-            // Fallback / large-payload path: write cmd file via Root + process-targeted doorbell
+            if (viaBinder) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining > 0) {
+                    pending.resultLatch.await(remaining, TimeUnit.MILLISECONDS);
+                }
+                String r = pending.result.get();
+                if (r != null) return r;
+                return errorJson("目标进程 [" + target.processName + "] 已受理调用但 " + timeout
+                        + "ms 内未返回结果（处理函数耗时过长，或执行途中被系统冻结）");
+            }
+
+            // Legacy fallback / large-payload path: write cmd file via Root + process-targeted doorbell
             String inbox = FridaEndpointRegistry.inboxDir(app, target.pkg, target.processName);
             String replyPath = FridaEndpointRegistry.outboxDir(app, target.pkg, target.processName)
                     + "/reply_" + id + ".json";
