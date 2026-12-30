@@ -6,7 +6,6 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.ToneGenerator;
-import android.os.Build;
 import android.speech.tts.TextToSpeech;
 
 import java.util.Locale;
@@ -16,7 +15,10 @@ import java.util.Locale;
  */
 public final class MediaApi {
 
-    private static TextToSpeech sTts;
+    private static final Object TTS_LOCK = new Object();
+    private static volatile TextToSpeech sTts;
+    private static volatile boolean sTtsReady = false;
+    private static volatile String sPendingSpeakText;
 
     private final ApiHost mHost;
 
@@ -121,27 +123,31 @@ public final class MediaApi {
         if (text == null || text.isEmpty()) return;
         mHost.mainHandler.post(() -> {
             try {
-                if (sTts == null) {
-                    sTts = new TextToSpeech(mHost.context, status -> {
-                        if (status == TextToSpeech.SUCCESS && sTts != null) {
-                            sTts.setLanguage(Locale.SIMPLIFIED_CHINESE);
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                                sTts.setAudioAttributes(new AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                        .build());
+                synchronized (TTS_LOCK) {
+                    if (sTts == null) {
+                        sPendingSpeakText = text;
+                        sTts = new TextToSpeech(mHost.context, status -> {
+                            synchronized (TTS_LOCK) {
+                                if (status == TextToSpeech.SUCCESS && sTts != null) {
+                                    sTts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+                                    sTts.setAudioAttributes(new AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build());
+                                    sTtsReady = true;
+                                    String toSpeak = sPendingSpeakText;
+                                    sPendingSpeakText = null;
+                                    if (toSpeak != null && !toSpeak.isEmpty()) {
+                                        sTts.speak(toSpeak, TextToSpeech.QUEUE_FLUSH, null, "sx_tts");
+                                    }
+                                }
                             }
-                            sTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sx_tts");
-                        }
-                    });
-                } else {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        sTts.setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build());
+                        });
+                    } else if (!sTtsReady) {
+                        sPendingSpeakText = text;
+                    } else {
+                        sTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sx_tts");
                     }
-                    sTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sx_tts");
                 }
             } catch (Throwable t) {
                 mHost.log("media.speak error: " + t.getMessage());
@@ -162,13 +168,21 @@ public final class MediaApi {
     public void playAudio(final String path) {
         if (path == null || path.isEmpty()) return;
         mHost.mainHandler.post(() -> {
+            MediaPlayer mp = null;
             try {
-                final MediaPlayer mp = new MediaPlayer();
+                mp = new MediaPlayer();
                 mp.setDataSource(path);
                 mp.setOnCompletionListener(MediaPlayer::release);
+                mp.setOnErrorListener((player, what, extra) -> {
+                    try { player.release(); } catch (Throwable ignored) {}
+                    return true;
+                });
                 mp.prepare();
                 mp.start();
             } catch (Throwable t) {
+                if (mp != null) {
+                    try { mp.release(); } catch (Throwable ignored) {}
+                }
                 mHost.log("media.playAudio error: " + t.getMessage());
             }
         });

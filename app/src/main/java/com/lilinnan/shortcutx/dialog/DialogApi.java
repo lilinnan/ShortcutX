@@ -6,6 +6,7 @@ import com.lilinnan.shortcutx.ScriptApi;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.mozilla.javascript.Function;
 import org.mozilla.javascript.Scriptable;
 
 import java.util.List;
@@ -50,6 +51,11 @@ public final class DialogApi {
     public DialogSession open(Object rawSpec) {
         JSONObject obj = RhinoBridge.toJsonObject(rawSpec);
         DialogSpec.WindowSpec win = DialogSpec.WindowSpec.fromJson(obj);
+        if (mApi != null && mApi.isStoppingOutsideCleanup()) {
+            DialogSession closed = new DialogSession("dlg_stopped", mRunToken, win, mScope);
+            closed.markClosed(DialogSession.CLOSE_REASON_STOPPED);
+            return closed;
+        }
         return DialogManager.open(mContext, mApi, mRunToken, win, mScope);
     }
 
@@ -88,6 +94,37 @@ public final class DialogApi {
         } else {
             DialogManager.closeAll();
         }
+    }
+
+    /**
+     * Returns the topmost currently open {@link DialogSession} for this script run (or {@code null}
+     * if none is open). Useful for smoothly morphing an existing loading dialog in-place via
+     * {@code api.ui.active().render(...)}.
+     */
+    public DialogSession active() {
+        return DialogManager.getActiveSession(mRunToken);
+    }
+
+    /**
+     * Dynamically toggles screenshot exclusion on the currently active dialog of this script run.
+     * Returns {@code true} if an active dialog was updated, {@code false} if no dialog is open.
+     */
+    public boolean setExcludeFromScreenshot(boolean exclude) {
+        DialogSession cur = active();
+        if (cur == null) return false;
+        cur.setExcludeFromScreenshot(exclude);
+        return true;
+    }
+
+    /**
+     * Moves the currently active dialog window to the background so the user returns to the
+     * underlying app while the script continues running (restorable via notification or Recents).
+     */
+    public boolean minimize() {
+        DialogSession cur = active();
+        if (cur == null) return false;
+        cur.minimize();
+        return true;
     }
 
     // =========================================================================
@@ -546,6 +583,43 @@ public final class DialogApi {
         } catch (Throwable ignored) {
         }
         return open(spec);
+    }
+
+    /**
+     * Scoped loading helper: opens a loading dialog (stacked cleanly on top of any active dialog),
+     * invokes {@code fn(loadingSession)} so the task can update progress via {@code ld.setLoading(...)},
+     * and guarantees {@code ld.close()} in {@code finally} before returning {@code fn}'s result.
+     */
+    public Object withLoading(String title, Object messageOrFn) {
+        if (messageOrFn instanceof Function) {
+            return withLoading(title, "", messageOrFn, null);
+        }
+        return null;
+    }
+
+    public Object withLoading(String title, Object messageOrFn, Object fnOrOpts) {
+        if (messageOrFn instanceof Function) {
+            return withLoading(title, "", messageOrFn, fnOrOpts);
+        }
+        return withLoading(title, messageOrFn == null ? "" : String.valueOf(messageOrFn), fnOrOpts, null);
+    }
+
+    public Object withLoading(String title, String message, Object fnRaw, Object rawOptions) {
+        if (!(fnRaw instanceof Function)) {
+            throw new IllegalArgumentException("api.ui.withLoading 需要传入执行函数 fn(loading)");
+        }
+        Function fn = (Function) fnRaw;
+        DialogSession ld = loading(title, message, rawOptions);
+        try {
+            org.mozilla.javascript.Context cx = org.mozilla.javascript.Context.getCurrentContext();
+            if (cx == null || mScope == null) return null;
+            return fn.call(cx, mScope, mScope, new Object[]{ld});
+        } finally {
+            try {
+                ld.close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /** Opens a non-blocking progress dialog and returns its {@link DialogSession} handle. */

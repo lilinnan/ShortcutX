@@ -1,5 +1,6 @@
-// @name 购物 AI 分摊记账
-// @description 分享图片或截图触发，统一采用单窗口平滑页面栈 + 分组卡片布局；纯 Frida 读取钱迹分类与账户并附带图片直接保存
+﻿// @name 购物 AI 分摊记账
+// @description 分享图片或截图触发，AI 自动识别订单并按实付分摊，读取钱迹账本分类与账户后附带图片直接保存
+// @keepAlive com.mutangtech.qianji
 
 var QJ_PKG = "com.mutangtech.qianji";
 var EMPTY_CATEGORY = { id: -1, name: "", path: "", label: "无分类（当前账本无支出分类）" };
@@ -222,26 +223,6 @@ function parseTimeToSec(timeStr) {
 }
 
 /* ==================== 3. Frida RPC & 钱迹元数据 ==================== */
-
-function acquireQianJiKeepAlive() {
-    try {
-        var snap = api.app.acquireKeepAlive(QJ_PKG);
-        api.log("[保活开启] " + shorten(JSON.stringify(snap), 220));
-        return snap;
-    } catch (e) {
-        api.log("[保活开启失败] " + e);
-        return null;
-    }
-}
-
-function restoreQianJiKeepAlive(snap) {
-    try {
-        var ok = api.app.restoreKeepAlive(snap || QJ_PKG);
-        api.log("[保活恢复] ok=" + ok);
-    } catch (e) {
-        api.log("[保活恢复失败] " + e);
-    }
-}
 
 function wakeQianJiProcess() {
     try {
@@ -803,7 +784,6 @@ function buildPromptEditSubPage(def) {
                 type: "textarea",
                 id: "prompt_textarea",
                 value: getPromptValue(def.storeKey),
-                hint: def.hint,
                 minLines: 6,
                 maxLines: 14,
                 autoFocus: true
@@ -880,6 +860,7 @@ function buildHomePage(state, meta) {
             type: "item",
             id: "item_" + i,
             title: (i + 1) + ". " + it.name,
+            subtitle: it.categoryLabel || "未分类",
             right: formatCents(it.actualCents),
             chevron: true
         });
@@ -934,9 +915,7 @@ function buildPaidSubPage(state) {
                 id: "paid_input",
                 label: "实付金额（元）",
                 value: isNaN(state.paidCents) ? "" : centsToYuanStr(state.paidCents),
-                hint: "留空表示按商品原价合计",
                 min: 0,
-                showClear: true,
                 autoFocus: true
             }
         ],
@@ -1005,9 +984,9 @@ function buildAddItemSubPage() {
         id: "page_add_item",
         title: "新增商品",
         body: [
-            { type: "input", id: "new_name", label: "商品名称", value: "", hint: "简短商品名称", autoFocus: true },
-            { type: "decimal", id: "new_price", label: "成交价（元）", value: "", hint: "必须大于 0", min: 0 },
-            { type: "input", id: "new_remark", label: "备注（可选）", value: "", hint: "会拼在商品名后" }
+            { type: "input", id: "new_name", label: "商品名称", value: "", autoFocus: true },
+            { type: "decimal", id: "new_price", label: "成交价（元）", value: "", min: 0 },
+            { type: "input", id: "new_remark", label: "备注", value: "" }
         ],
         footer: [
             { id: "page_back", text: "返回", variant: "secondary" },
@@ -1033,9 +1012,9 @@ function buildItemEditPage(item, itemIdx, draft) {
                     { label: "原价（成交价）", value: formatCents(item.priceCents) }
                 ]
             },
-            { type: "input", id: "ei_name", label: "商品名称", value: nameVal, hint: "简短商品名称" },
-            { type: "decimal", id: "ei_price", label: "原价（成交价）", value: priceVal, hint: "修改后自动按比例重算记账金额", min: 0 },
-            { type: "input", id: "ei_remark", label: "备注（可选）", value: remarkVal, hint: "会拼在商品名后" },
+            { type: "input", id: "ei_name", label: "商品名称", value: nameVal },
+            { type: "decimal", id: "ei_price", label: "原价（成交价）", value: priceVal, min: 0 },
+            { type: "input", id: "ei_remark", label: "备注", value: remarkVal },
             {
                 type: "card",
                 children: [
@@ -1205,7 +1184,6 @@ function handleSettingsFlowEvent(dlg, ev, evId, ctxObj) {
     if (evId === "set_default_attach_image") {
         var dNext = (ev && ev.value !== undefined && ev.value !== null) ? Boolean(ev.value) : !getDefaultAttachImage();
         api.store.set("default_attach_image", dNext ? "true" : "false");
-        api.toast("下次默认" + (dNext ? "附带图片" : "不附带图片"));
         return true;
     }
 
@@ -1216,7 +1194,6 @@ function handleSettingsFlowEvent(dlg, ev, evId, ctxObj) {
                 api.store.remove(PROMPT_DEFS[j].storeKey);
                 dlg.patch(PROMPT_DEFS[j].id, { right: "默认" });
             }
-            api.toast("已恢复全部默认提示词");
         }
         return true;
     }
@@ -1237,7 +1214,6 @@ function handleSettingsFlowEvent(dlg, ev, evId, ctxObj) {
             ctxObj.state.assetName = nextAsset.name;
             ctxObj.accountChanged = true;
         }
-        api.toast(savedCommon.length > 0 ? ("已更新常用资产（" + savedCommon.length + " 个）") : "已清空常用资产（默认全部）");
         dlg.pop();
         dlg.patch("set_common_assets", { right: savedCommon.length > 0 ? ("已选 " + savedCommon.length + " 个") : "默认全部" });
         return true;
@@ -1249,10 +1225,8 @@ function handleSettingsFlowEvent(dlg, ev, evId, ctxObj) {
         var txt = String(valsP && valsP.prompt_textarea !== undefined ? valsP.prompt_textarea : "").trim();
         if (!txt) {
             api.store.remove(defS.storeKey);
-            api.toast("已恢复默认" + defS.label);
         } else {
             api.store.set(defS.storeKey, txt);
-            api.toast("已保存自定义" + defS.label);
         }
         ctxObj.editingPromptDef = null;
         dlg.pop();
@@ -1263,7 +1237,6 @@ function handleSettingsFlowEvent(dlg, ev, evId, ctxObj) {
     if (evId === "set_prompt_reset_one" && ctxObj.editingPromptDef) {
         var defR = ctxObj.editingPromptDef;
         api.store.remove(defR.storeKey);
-        api.toast("已恢复默认" + defR.label);
         ctxObj.editingPromptDef = null;
         dlg.pop();
         dlg.patch(defR.id, { right: "默认" });
@@ -1274,7 +1247,6 @@ function handleSettingsFlowEvent(dlg, ev, evId, ctxObj) {
         var wVal = String(ev.value).trim();
         if (wVal) {
             api.store.set("image_max_width", wVal);
-            api.toast("图片压缩宽度已设为：" + wVal);
         }
         dlg.pop();
         dlg.patch("set_image_max_width", { right: getImageMaxWidthLabel() });
@@ -1285,7 +1257,6 @@ function handleSettingsFlowEvent(dlg, ev, evId, ctxObj) {
         var rVal = String(ev.value).trim();
         if (rVal) {
             api.store.set("ai_max_retry", rVal);
-            api.toast("AI 重试次数已设为：" + rVal);
         }
         dlg.pop();
         dlg.patch("set_ai_max_retry", { right: String(getAiMaxRetry()) });
@@ -1316,9 +1287,7 @@ function settings(ctx) {
         onRefreshAssets: function () {
             var loadDlg = api.ui.loading("刷新资产列表", "正在后台连接钱迹...");
             var okRef = false;
-            var keepSnap = null;
             try {
-                keepSnap = acquireQianJiKeepAlive();
                 if (ensureFridaReady(true)) {
                     var preferredBookId = parseInt(api.store.get("default_book_id", "-1"), 10);
                     var meta = loadQianJiMetaViaFrida(preferredBookId);
@@ -1330,11 +1299,9 @@ function settings(ctx) {
                 }
             } catch (eRef) {
                 api.log("[刷新资产失败] " + eRef);
-            } finally {
-                restoreQianJiKeepAlive(keepSnap);
             }
             loadDlg.close();
-            api.toast(okRef ? ("已刷新 " + allAssetNames.length + " 个资产") : "未连接到钱迹，请确认 Frida 已挂载");
+            api.toast(okRef ? ("已刷新 " + allAssetNames.length + " 个资产") : "未连接到钱迹，请确认钱迹已正常运行");
             if (okRef) {
                 dlg.patch("set_refresh_assets", { right: allAssetNames.length + " 个" });
             }
@@ -1431,6 +1398,11 @@ function reviewLoop(state, meta) {
                 dlg.pop();
                 var landed = curPage();
                 if (landed === "home") {
+                    if (editingIdx >= 0 && state.items[editingIdx]) {
+                        dlg.patch("item_" + editingIdx, {
+                            subtitle: state.items[editingIdx].categoryLabel || "未分类"
+                        });
+                    }
                     editingIdx = -1;
                     editDraft = null;
                     if (settingsCtx.accountChanged) {
@@ -1594,7 +1566,6 @@ function reviewLoop(state, meta) {
                 remark: String(nf && nf.new_remark !== undefined ? nf.new_remark : "").trim()
             });
             recalcState(state);
-            api.toast("已添加「" + newNm + "」并自动重新分摊");
             dlg.pop();
             refreshCurrent();
             continue;
@@ -1626,7 +1597,6 @@ function reviewLoop(state, meta) {
                     reclassifyItemsForBook(state, meta);
                 }
                 bLoad.close();
-                api.toast("已切换账本为：" + meta.currentBook.name + "（已重新匹配分类）");
             } else {
                 bLoad.close();
                 api.ui.result("error", "切换失败", "未能加载该账本分类树。");
@@ -1663,7 +1633,6 @@ function reviewLoop(state, meta) {
                 editDraft = null;
                 dlg.pop();
                 refreshCurrent();
-                api.toast("已删除「" + delName + "」");
                 continue;
             }
 
@@ -1705,7 +1674,10 @@ function reviewLoop(state, meta) {
                     recalcState(state);
                     refreshCurrent();
                 } else {
-                    dlg.patch("item_" + doneIdx, { title: (doneIdx + 1) + ". " + curIt.name });
+                    dlg.patch("item_" + doneIdx, {
+                        title: (doneIdx + 1) + ". " + curIt.name,
+                        subtitle: curIt.categoryLabel || "未分类"
+                    });
                 }
                 continue;
             }
@@ -1733,7 +1705,6 @@ function reviewLoop(state, meta) {
                     state.items[editingIdx].categoryId = meta.categories[ci].id;
                     state.items[editingIdx].categoryPath = meta.categories[ci].path;
                     state.items[editingIdx].categoryLabel = meta.categories[ci].label;
-                    api.toast("已将「" + state.items[editingIdx].name + "」分类改为：" + meta.categories[ci].label);
                     break;
                 }
             }
@@ -1778,11 +1749,11 @@ function uploadImageToQianJiViaFrida(imagePath, progDlg) {
 }
 
 function saveToQianJiViaFrida(state, meta) {
-    var progDlg = api.ui.progress("正在保存到钱迹", 100, "正在校验 Frida 连接...");
+    var progDlg = api.ui.progress("正在保存到钱迹", 100, "正在连接钱迹...");
     try {
         if (!ensureFridaReady(true)) {
             progDlg.close();
-            api.ui.result("error", "保存失败", "Frida 连接已断开，请确认钱迹仍在运行且 LSPosed 作用域已勾选。");
+            api.ui.result("error", "保存失败", "与钱迹的连接已断开，请确认钱迹仍在运行且模块作用域已生效。");
             return;
         }
 
@@ -1802,7 +1773,6 @@ function saveToQianJiViaFrida(state, meta) {
                     danger: false
                 });
                 if (!goWithoutImg) {
-                    api.toast("已取消保存");
                     return;
                 }
                 progDlg = api.ui.progress("正在保存到钱迹", 100, "跳过图片，正在写入账单...");
@@ -1849,7 +1819,7 @@ function saveToQianJiViaFrida(state, meta) {
             api.device.notify("购物 AI 记账完成", "已保存 " + fr.savedCount + " 条，合计 ¥" + Number(fr.totalMoney).toFixed(2));
         } else {
             api.log("[Frida saveBills 失败] " + JSON.stringify(fr));
-            api.ui.result("error", "保存失败", "Frida 调用 saveBills 失败：\n" + ((fr && fr.error) ? fr.error : JSON.stringify(fr)));
+            api.ui.result("error", "保存失败", "写入钱迹账单失败：\n" + ((fr && fr.error) ? fr.error : JSON.stringify(fr)));
         }
     } catch (eSave) {
         try { if (progDlg) progDlg.close(); } catch (e0) {}
@@ -1904,6 +1874,8 @@ function main(ctx) {
 
     // 2. 获取图片（必须在唤醒钱迹之前，避免截图截到钱迹界面）
     var imgInfo = acquireImage(ctx);
+    // 截图结束后立即恢复允许截屏可见，便于用户随时截取 AI 识别或记账确认界面
+    try { if (loadDlg && loadDlg.isOpen()) loadDlg.setExcludeFromScreenshot(false); } catch (eExcl) {}
     if (!imgInfo || !imgInfo.path) {
         try { if (loadDlg) loadDlg.close(); } catch (eImg) {}
         return;
@@ -1911,96 +1883,88 @@ function main(ctx) {
 
     var meta = null;
     var state = null;
-    var keepAliveSnap = null;
 
-    // 3. 临时将钱迹设为无限制并解冻，结束时在 finally 里精确恢复原状
+    // 钱迹临时无限制、解冻与结束后恢复均由顶部 // @keepAlive com.mutangtech.qianji 由框架侧自动托管
     try {
-        loadDlg.setLoading("购物 AI 分摊记账", "正在准备钱迹环境...");
-        keepAliveSnap = acquireQianJiKeepAlive();
-        try {
-            loadDlg.setLoading("购物 AI 分摊记账", "正在压缩图片...");
-            var workPath = imgInfo.path;
-            var maxWidth = getImageMaxWidth();
-            if (maxWidth > 0) {
-                try {
-                    var resized = api.screen.resizeImage(imgInfo.path, maxWidth);
-                    if (resized && api.fs.exists(resized)) workPath = resized;
-                } catch (e) {
-                    api.log("缩放图片失败，使用原图: " + e);
-                }
+        loadDlg.setLoading("购物 AI 分摊记账", "正在压缩图片...");
+        var workPath = imgInfo.path;
+        var maxWidth = getImageMaxWidth();
+        if (maxWidth > 0) {
+            try {
+                var resized = api.screen.resizeImage(imgInfo.path, maxWidth);
+                if (resized && api.fs.exists(resized)) workPath = resized;
+            } catch (e) {
+                api.log("缩放图片失败，使用原图: " + e);
             }
-            api.log("[图片] source=" + imgInfo.source + " path=" + workPath);
+        }
+        api.log("[图片] source=" + imgInfo.source + " path=" + workPath);
 
-            // 3. 纯后台唤醒/解冻并校验 Frida 已挂载（无 DB 兜底）
-            loadDlg.setLoading("购物 AI 分摊记账", "正在后台唤醒钱迹（Frida）...");
-            if (!ensureFridaReady(true)) {
-                loadDlg.close();
-                api.ui.result(
-                    "error",
-                    "Frida 未挂载",
-                    "未检测到 Frida 注入到钱迹（" + QJ_PKG + "）。\n\n请确认：\n1. 已在 LSPosed / Vector 的 ShortcutX 模块作用域中勾选「钱迹」\n2. 已冷重启钱迹 App\n\n然后重试。"
-                );
-                return;
-            }
-
-            // 4. 通过 Frida 读取真实账本、分类树、资产列表
-            loadDlg.setLoading("购物 AI 分摊记账", "正在读取账本、分类树与账户...");
-            var preferredBookId = parseInt(api.store.get("default_book_id", "-1"), 10);
-            meta = loadQianJiMetaViaFrida(preferredBookId);
-            if (!meta || !meta.userId) {
-                loadDlg.close();
-                api.ui.result("error", "读取钱迹失败", "Frida getMeta 调用失败，请确认钱迹已登录并查看运行日志。");
-                return;
-            }
-            api.log("[钱迹/Frida] userId=" + meta.userId + " book=" + meta.currentBook.name + " cats=" + meta.categories.length + " assets=" + meta.assets.length);
-
-            // 5. 调用 ShortcutX 内置 AI 视觉识别
-            loadDlg.setLoading("购物 AI 分摊记账", "AI 正在识别商品、价格与分类...");
-            var prompt = buildPrompt(meta);
-            var aiResult = callAiJsonWithRetry(
-                prompt,
-                workPath,
-                getAiMaxRetry(),
-                function (o) { return Array.isArray(o.items) || o.actualPaid !== undefined; },
-                function (attempt) { loadDlg.setLoading("购物 AI 分摊记账", "AI 正在重试识别（第 " + attempt + " 次）..."); }
+        // 3. 后台连接并唤醒钱迹
+        loadDlg.setLoading("购物 AI 分摊记账", "正在连接钱迹...");
+        if (!ensureFridaReady(true)) {
+            loadDlg.close();
+            api.ui.result(
+                "error",
+                "无法连接钱迹",
+                "未能连接到钱迹（" + QJ_PKG + "）。\n\n请确认：\n1. 已在 LSPosed / Vector 的 ShortcutX 模块作用域中勾选「钱迹」\n2. 已冷重启钱迹 App\n\n然后重试。"
             );
-            if (!aiResult) {
-                loadDlg.close();
-                api.toast("AI 识别失败");
-                return;
-            }
-            api.log("[AI结果] " + shorten(JSON.stringify(aiResult), 300));
-
-            // 6. 构建可编辑状态并按比例分摊
-            state = buildState(aiResult, meta, workPath);
-        } catch (eMain) {
-            try { if (loadDlg) loadDlg.close(); } catch (e0) {}
-            api.log("[流程异常] " + eMain);
-            api.ui.result("error", "处理失败", String(eMain));
             return;
         }
 
-        try { if (loadDlg) loadDlg.close(); } catch (e1) {}
-
-        if (state.items.length === 0) {
-            api.toast("未识别到商品");
+        // 4. 读取真实账本、分类树、资产列表
+        loadDlg.setLoading("购物 AI 分摊记账", "正在读取账本、分类树与账户...");
+        var preferredBookId = parseInt(api.store.get("default_book_id", "-1"), 10);
+        meta = loadQianJiMetaViaFrida(preferredBookId);
+        if (!meta || !meta.userId) {
+            loadDlg.close();
+            api.ui.result("error", "读取钱迹失败", "读取钱迹账本与分类失败，请确认钱迹已登录并查看运行日志。");
             return;
         }
+        api.log("[钱迹/Frida] userId=" + meta.userId + " book=" + meta.currentBook.name + " cats=" + meta.categories.length + " assets=" + meta.assets.length);
 
-        // 7. 弹窗内连续编辑
-        var action = reviewLoop(state, meta);
-        if (action !== "save") {
-            api.toast("已取消记账");
+        // 5. 调用 ShortcutX 内置 AI 视觉识别
+        loadDlg.setLoading("购物 AI 分摊记账", "AI 正在识别商品、价格与分类...");
+        var prompt = buildPrompt(meta);
+        var aiResult = callAiJsonWithRetry(
+            prompt,
+            workPath,
+            getAiMaxRetry(),
+            function (o) { return Array.isArray(o.items) || o.actualPaid !== undefined; },
+            function (attempt) { loadDlg.setLoading("购物 AI 分摊记账", "AI 正在重试识别（第 " + attempt + " 次）..."); }
+        );
+        if (!aiResult) {
+            loadDlg.close();
+            api.toast("AI 识别失败");
             return;
         }
-        if (state.items.length === 0) {
-            api.ui.result("warn", "无法保存", "没有可保存的商品记录。");
-            return;
-        }
+        api.log("[AI结果] " + shorten(JSON.stringify(aiResult), 300));
 
-        // 8. 上传图片到七牛 + Frida 原生保存与云同步
-        saveToQianJiViaFrida(state, meta);
-    } finally {
-        restoreQianJiKeepAlive(keepAliveSnap);
+        // 6. 构建可编辑状态并按比例分摊
+        state = buildState(aiResult, meta, workPath);
+    } catch (eMain) {
+        try { if (loadDlg) loadDlg.close(); } catch (e0) {}
+        api.log("[流程异常] " + eMain);
+        api.ui.result("error", "处理失败", String(eMain));
+        return;
     }
+
+    try { if (loadDlg) loadDlg.close(); } catch (e1) {}
+
+    if (state.items.length === 0) {
+        api.toast("未识别到商品");
+        return;
+    }
+
+    // 7. 弹窗内连续编辑
+    var action = reviewLoop(state, meta);
+    if (action !== "save") {
+        return;
+    }
+    if (state.items.length === 0) {
+        api.ui.result("warn", "无法保存", "没有可保存的商品记录。");
+        return;
+    }
+
+    // 8. 上传图片到七牛 + Frida 原生保存与云同步
+    saveToQianJiViaFrida(state, meta);
 }

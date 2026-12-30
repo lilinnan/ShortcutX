@@ -226,69 +226,53 @@ fun LiquidBottomTabs(
             )
         }
 
-        // 1. Base frosted glass capsule bar (live backdrop blur + restrained refraction + subtle hairline)
+        // 1. Base frosted glass dock + tab icons/labels captured together into barAndTabsBackdrop
+        val barAndTabsBackdrop = rememberLayerBackdrop()
         Box(
             Modifier
-                .graphicsLayer {
-                    translationX = panelOffset
-                }
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { ContinuousCapsule },
-                    effects = {
-                        vibrancy()
-                        blur(14f.dp.toPx())
-                        lens(10f.dp.toPx(), 14f.dp.toPx())
-                    },
-                    highlight = {
-                        Highlight.Default.copy(alpha = restingHighlight)
-                    },
-                    shadow = {
-                        Shadow(
-                            radius = 12f.dp,
-                            color = Color.Black.copy(alpha = if (isLightTheme) 0.08f else 0.18f)
-                        )
-                    },
-                    layerBlock = {
-                        val progress = dampedDragAnimation.pressProgress
-                        val scale = lerp(1f, 1f + 8f.dp.toPx() / size.width.coerceAtLeast(1f), progress)
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                    onDrawSurface = { drawRect(containerColor) }
-                )
-                .border(0.6.dp, outerHairline, ContinuousCapsule)
-                .then(interactiveHighlight.modifier)
+                .layerBackdrop(barAndTabsBackdrop)
                 .height(62f.dp)
                 .fillMaxWidth()
-        )
-
-        // 2. Sliding active indicator pill (drawn BELOW icons/labels so text can NEVER disappear)
-        Box(
-            Modifier
-                .padding(horizontal = 4f.dp)
-                .graphicsLayer {
-                    translationX =
-                        if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
-                        else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
-                    val vel = dampedDragAnimation.velocity / 14f
-                    val pressScale = lerp(1f, 1.06f, dampedDragAnimation.pressProgress)
-                    scaleX = pressScale / (1f - (vel * 0.45f).fastCoerceIn(-0.10f, 0.10f))
-                    scaleY = pressScale * (1f - (vel * 0.18f).fastCoerceIn(-0.08f, 0.08f))
-                }
-                .clip(ContinuousCapsule)
-                .background(pillColor, ContinuousCapsule)
-                .border(0.6.dp, pillBorder, ContinuousCapsule)
-                .height(54f.dp)
-                .fillMaxWidth(1f / tabsCount)
-        )
-
-        // 3. Sharp, always-visible tab icons & labels + drag gesture overlay
-        CompositionLocalProvider(
-            LocalLiquidBottomTabScale provides {
-                lerp(1f, 1.06f, dampedDragAnimation.pressProgress)
-            }
         ) {
+            // 1a. Outer frosted glass capsule bar (blurs/refracts scrolling page content behind the dock)
+            Box(
+                Modifier
+                    .graphicsLayer {
+                        translationX = panelOffset
+                    }
+                    .drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { ContinuousCapsule },
+                        effects = {
+                            vibrancy()
+                            blur(14f.dp.toPx())
+                            lens(10f.dp.toPx(), 14f.dp.toPx())
+                        },
+                        highlight = {
+                            Highlight.Default.copy(alpha = restingHighlight)
+                        },
+                        shadow = {
+                            Shadow(
+                                radius = 12f.dp,
+                                color = Color.Black.copy(alpha = if (isLightTheme) 0.08f else 0.18f)
+                            )
+                        },
+                        layerBlock = {
+                            val progress = dampedDragAnimation.pressProgress
+                            val scale = lerp(1f, 1f + 8f.dp.toPx() / size.width.coerceAtLeast(1f), progress)
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                        onDrawSurface = { drawRect(containerColor) }
+                    )
+                    .border(0.6.dp, outerHairline, ContinuousCapsule)
+                    .then(interactiveHighlight.modifier)
+                    .height(62f.dp)
+                    .fillMaxWidth()
+            )
+
+            // 1b. Tab icons & labels inside the dock (captured into barAndTabsBackdrop so the lens pill
+            //     above refracts & magnifies "快捷键 / 脚本 / 日志 / 设置" instead of the page underneath)
             Row(
                 Modifier
                     .graphicsLayer {
@@ -303,6 +287,66 @@ fun LiquidBottomTabs(
                 content = content
             )
         }
+
+        // 2. Sliding Liquid Glass lens pill ON TOP of the tabs — samples barAndTabsBackdrop so
+        //    sliding/pressing optically refracts & magnifies the tab icons and labels themselves!
+        Box(
+            Modifier
+                .padding(horizontal = 4f.dp)
+                .graphicsLayer {
+                    translationX =
+                        if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
+                        else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
+                }
+                .drawBackdrop(
+                    backdrop = barAndTabsBackdrop,
+                    shape = { ContinuousCapsule },
+                    effects = {
+                        val press = dampedDragAnimation.pressProgress
+                        vibrancy()
+                        lens(
+                            refractionHeight = lerp(7f, 16f, press).dp.toPx(),
+                            refractionAmount = lerp(8f, 28f, press).dp.toPx(),
+                            chromaticAberration = press > 0.05f
+                        )
+                    },
+                    highlight = {
+                        val press = dampedDragAnimation.pressProgress
+                        Highlight.Default.copy(alpha = lerp(0.28f, 0.68f, press))
+                    },
+                    shadow = {
+                        val press = dampedDragAnimation.pressProgress
+                        if (press > 0.01f) {
+                            Shadow(
+                                radius = 14f.dp * press,
+                                color = Color.Black.copy(alpha = (if (isLightTheme) 0.14f else 0.34f) * press)
+                            )
+                        } else null
+                    },
+                    innerShadow = {
+                        val press = dampedDragAnimation.pressProgress
+                        if (press > 0.01f) {
+                            InnerShadow(
+                                radius = 6f.dp * press,
+                                alpha = (if (isLightTheme) 0.12f else 0.26f) * press
+                            )
+                        } else null
+                    },
+                    layerBlock = {
+                        val press = dampedDragAnimation.pressProgress
+                        val vel = dampedDragAnimation.velocity / 14f
+                        val scale = lerp(1f, 1.24f, press)
+                        scaleX = scale / (1f - (vel * 0.45f).fastCoerceIn(-0.14f, 0.14f))
+                        scaleY = scale * (1f - (vel * 0.18f).fastCoerceIn(-0.12f, 0.12f))
+                    },
+                    onDrawSurface = {
+                        val press = dampedDragAnimation.pressProgress
+                        drawRect(pillColor.copy(alpha = pillColor.alpha * (1f - press * 0.85f)))
+                    }
+                )
+                .height(54f.dp)
+                .fillMaxWidth(1f / tabsCount)
+        )
     }
 }
 

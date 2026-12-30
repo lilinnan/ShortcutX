@@ -5,12 +5,14 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaScannerConnection;
 import android.os.PowerManager;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 
 import com.lilinnan.shortcutx.OverlayDialogActivity;
 import com.lilinnan.shortcutx.ScreenshotFileProvider;
+import com.lilinnan.shortcutx.core.RootShell;
 import com.lilinnan.shortcutx.dialog.DialogManager;
 
 import org.json.JSONObject;
@@ -50,13 +52,51 @@ public final class ScreenApi {
         String name = "shot_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()) + ".png";
         File outFile = new File(dir, name);
         String outPath = outFile.getAbsolutePath();
+        File rawFile = new File(dir, name + ".raw");
+        String rawPath = rawFile.getAbsolutePath();
 
         int uid = android.os.Process.myUid();
+        String qRaw = RootShell.quote(rawPath);
+        String qOut = RootShell.quote(outPath);
+
+        // Fast path: raw screencap (~200ms vs ~1300ms for `screencap -p`) so hidden dialogs restore ~1s sooner!
+        boolean rawOk = false;
         List<OverlayDialogActivity> hiddenDialogs = DialogManager.hideExcludedForScreenshot();
         try {
-            mHost.shell("screencap -p '" + outPath + "' && chown " + uid + ":" + uid + " '" + outPath + "' && chmod 644 '" + outPath + "'");
+            RootShell.Result r = RootShell.exec(
+                    false,
+                    "screencap " + qRaw + " && chown " + uid + ":" + uid + " " + qRaw + " && chmod 644 " + qRaw,
+                    8000, mHost.processTracker());
+            rawOk = r.isOk() && rawFile.exists() && rawFile.length() > 16;
+            if (!rawOk) {
+                // Fallback to PNG screencap if raw dump failed
+                RootShell.exec(
+                        false,
+                        "screencap -p " + qOut + " && chown " + uid + ":" + uid + " " + qOut + " && chmod 644 " + qOut,
+                        12000, mHost.processTracker());
+            }
         } finally {
+            // Immediately unhide loading/excluded dialogs BEFORE PNG encoding starts!
             DialogManager.restoreExcludedAfterScreenshot(hiddenDialogs);
+        }
+
+        if (rawOk) {
+            boolean encoded = encodeRawScreencapToPng(rawFile, outFile);
+            //noinspection ResultOfMethodCallIgnored
+            rawFile.delete();
+            if (encoded && outFile.exists() && outFile.length() > 0) {
+                return outPath;
+            }
+            // Unexpected pixel format: retry once via standard screencap -p
+            List<OverlayDialogActivity> retryHidden = DialogManager.hideExcludedForScreenshot();
+            try {
+                RootShell.exec(
+                        false,
+                        "screencap -p " + qOut + " && chown " + uid + ":" + uid + " " + qOut + " && chmod 644 " + qOut,
+                        12000, mHost.processTracker());
+            } finally {
+                DialogManager.restoreExcludedAfterScreenshot(retryHidden);
+            }
         }
 
         if (outFile.exists() && outFile.length() > 0) {
@@ -64,6 +104,61 @@ public final class ScreenApi {
         }
         mHost.log("screen.capture: file missing or empty: " + outPath);
         return null;
+    }
+
+    /**
+     * Converts Android raw {@code screencap} output (16-byte LE header: width, height, format, colorspace;
+     * format=1 RGBA_8888) into a standard PNG file while any loading dialog is already visible.
+     */
+    private boolean encodeRawScreencapToPng(File rawFile, File outPng) {
+        try (FileInputStream fis = new FileInputStream(rawFile)) {
+            long totalLen = rawFile.length();
+            if (totalLen < 16 || totalLen > 64L * 1024L * 1024L) return false;
+            byte[] hdr = new byte[16];
+            if (fis.read(hdr) != 16) return false;
+
+            java.nio.ByteBuffer hbuf = java.nio.ByteBuffer.wrap(hdr).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int w = hbuf.getInt();
+            int h = hbuf.getInt();
+            int format = hbuf.getInt();
+            // format == 1 -> PIXEL_FORMAT_RGBA_8888 (matches Android Bitmap.Config.ARGB_8888 memory order)
+            if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || format != 1) return false;
+
+            long pixelBytesLong = (long) w * (long) h * 4L;
+            int headerBytes;
+            if (totalLen == 16L + pixelBytesLong) {
+                headerBytes = 16;
+            } else if (totalLen == 12L + pixelBytesLong) {
+                headerBytes = 12;
+            } else {
+                return false;
+            }
+
+            byte[] pixels = new byte[(int) pixelBytesLong];
+            int offset = 0;
+            if (headerBytes == 12) {
+                System.arraycopy(hdr, 12, pixels, 0, 4);
+                offset = 4;
+            }
+            while (offset < pixels.length) {
+                int n = fis.read(pixels, offset, pixels.length - offset);
+                if (n < 0) return false;
+                offset += n;
+            }
+
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            try {
+                bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels));
+                try (FileOutputStream fos = new FileOutputStream(outPng)) {
+                    return bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                }
+            } finally {
+                bmp.recycle();
+            }
+        } catch (Throwable t) {
+            mHost.log("screen.capture raw decode fallback: " + t.getMessage());
+            return false;
+        }
     }
 
     public String captureRegion(int x, int y, int width, int height) {
@@ -97,9 +192,13 @@ public final class ScreenApi {
         String path = "/sdcard/Pictures/ShortcutX/" + name;
         List<OverlayDialogActivity> hiddenDialogs = DialogManager.hideExcludedForScreenshot();
         try {
-            mHost.shell("mkdir -p /sdcard/Pictures/ShortcutX && screencap -p '" + path + "' && am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://" + path + "'");
+            mHost.shell("mkdir -p /sdcard/Pictures/ShortcutX && screencap -p " + RootShell.quote(path));
         } finally {
             DialogManager.restoreExcludedAfterScreenshot(hiddenDialogs);
+        }
+        try {
+            MediaScannerConnection.scanFile(mHost.context, new String[]{path}, new String[]{"image/png"}, null);
+        } catch (Throwable ignored) {
         }
         return path;
     }
@@ -246,7 +345,7 @@ public final class ScreenApi {
             int newH = Math.max(1, (int) ((long) h * maxWidth / w));
             Bitmap scaled = Bitmap.createScaledBitmap(src, maxWidth, newH, true);
             src.recycle();
-            String outPath = filePath.replace(".png", "_resized.png");
+            String outPath = deriveSiblingPng(filePath, "_resized");
             try (FileOutputStream fos = new FileOutputStream(outPath)) {
                 scaled.compress(Bitmap.CompressFormat.PNG, 90, fos);
             }
@@ -270,7 +369,7 @@ public final class ScreenApi {
             int y = Math.max(0, (src.getHeight() - ch) / 2);
             Bitmap cropped = Bitmap.createBitmap(src, x, y, cw, ch);
             src.recycle();
-            String outPath = filePath.replace(".png", "_center.png");
+            String outPath = deriveSiblingPng(filePath, "_center");
             try (FileOutputStream fos = new FileOutputStream(outPath)) {
                 cropped.compress(Bitmap.CompressFormat.PNG, 95, fos);
             }
@@ -280,6 +379,14 @@ public final class ScreenApi {
             mHost.log("screen.cropCenter error: " + t.getMessage());
             return filePath;
         }
+    }
+
+    private static String deriveSiblingPng(String filePath, String suffix) {
+        File f = new File(filePath);
+        String name = f.getName();
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        return new File(f.getParentFile(), stem + suffix + ".png").getAbsolutePath();
     }
 
     public String imageToBase64(String filePath) {

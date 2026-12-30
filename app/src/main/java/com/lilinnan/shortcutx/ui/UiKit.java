@@ -16,7 +16,6 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
-import android.os.Build;
 import android.text.Html;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -62,57 +61,33 @@ public final class UiKit {
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
         final View decor = window.getDecorView(); // Must install DecorView before calling getInsetsController()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false);
-            android.view.WindowInsetsController ic = decor != null ? decor.getWindowInsetsController() : null;
-            if (ic != null) {
-                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                ic.setSystemBarsAppearance(light ? mask : 0, mask);
-            } else if (decor != null) {
-                decor.post(() -> {
-                    android.view.WindowInsetsController delayed = decor.getWindowInsetsController();
-                    if (delayed != null) {
-                        int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                        delayed.setSystemBarsAppearance(light ? mask : 0, mask);
-                    }
-                });
-            }
+        window.setDecorFitsSystemWindows(false);
+        android.view.WindowInsetsController ic = decor != null ? decor.getWindowInsetsController() : null;
+        if (ic != null) {
+            int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            ic.setSystemBarsAppearance(light ? mask : 0, mask);
         } else if (decor != null) {
-            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            if (light && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            }
-            if (light && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            }
-            decor.setSystemUiVisibility(flags);
+            decor.post(() -> {
+                android.view.WindowInsetsController delayed = decor.getWindowInsetsController();
+                if (delayed != null) {
+                    int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    delayed.setSystemBarsAppearance(light ? mask : 0, mask);
+                }
+            });
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.setNavigationBarContrastEnforced(false);
-            window.setStatusBarContrastEnforced(false);
-        }
+        window.setNavigationBarContrastEnforced(false);
+        window.setStatusBarContrastEnforced(false);
     }
 
     /** Applies system bar + IME (keyboard) insets as padding so centered popups move above the keyboard. */
     public static void attachImePadding(final View root) {
         if (root == null) return;
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top;
-            int bottom;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                int mask = WindowInsets.Type.systemBars() | WindowInsets.Type.ime();
-                android.graphics.Insets ins = insets.getInsets(mask);
-                top = ins.top;
-                bottom = ins.bottom;
-            } else {
-                top = insets.getSystemWindowInsetTop();
-                bottom = insets.getSystemWindowInsetBottom();
-            }
-            v.setPadding(0, top, 0, bottom);
+            int mask = WindowInsets.Type.systemBars() | WindowInsets.Type.ime();
+            android.graphics.Insets ins = insets.getInsets(mask);
+            v.setPadding(0, ins.top, 0, ins.bottom);
             return insets;
         });
         root.requestApplyInsets();
@@ -277,10 +252,7 @@ public final class UiKit {
     public static CharSequence parseRichText(String text) {
         if (text == null) return "";
         if (text.indexOf('<') < 0 || text.indexOf('>') < 0) return text;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            return Html.fromHtml(text, Html.FROM_HTML_MODE_COMPACT);
-        }
-        return Html.fromHtml(text);
+        return Html.fromHtml(text, Html.FROM_HTML_MODE_COMPACT);
     }
 
     /** Applies optional color, bold, italic, underline, and strikethrough styles to a TextView. */

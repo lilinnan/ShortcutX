@@ -2,7 +2,6 @@ package com.lilinnan.shortcutx.data;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.os.Build;
 import android.util.Xml;
 
 import com.lilinnan.shortcutx.ScriptApi;

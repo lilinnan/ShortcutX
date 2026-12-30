@@ -13,15 +13,17 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.hardware.display.DisplayManager;
 import android.os.BatteryManager;
-import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.Settings;
-import android.view.WindowManager;
+import android.view.Display;
 
+import com.lilinnan.shortcutx.core.RootShell;
 import com.lilinnan.shortcutx.dialog.RhinoBridge;
 
 import org.json.JSONArray;
@@ -200,8 +202,9 @@ public final class DeviceApi {
 
     public float refreshRate() {
         try {
-            WindowManager wm = (WindowManager) mHost.context.getSystemService(Context.WINDOW_SERVICE);
-            return wm != null ? wm.getDefaultDisplay().getRefreshRate() : 60f;
+            DisplayManager dm = (DisplayManager) mHost.context.getSystemService(Context.DISPLAY_SERVICE);
+            Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            return d != null ? d.getRefreshRate() : 60f;
         } catch (Throwable ignored) {
             return 60f;
         }
@@ -274,9 +277,14 @@ public final class DeviceApi {
     // Haptics, Notifications, Alarms & Timers
     // =========================================================================
 
+    private Vibrator getVibrator() {
+        VibratorManager vm = (VibratorManager) mHost.context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+        return vm != null ? vm.getDefaultVibrator() : null;
+    }
+
     public void vibrate(long ms) {
         try {
-            Vibrator vibrator = (Vibrator) mHost.context.getSystemService(Context.VIBRATOR_SERVICE);
+            Vibrator vibrator = getVibrator();
             if (vibrator != null && vibrator.hasVibrator()) {
                 vibrator.vibrate(VibrationEffect.createOneShot(Math.max(10, ms), VibrationEffect.DEFAULT_AMPLITUDE));
             }
@@ -287,7 +295,7 @@ public final class DeviceApi {
 
     public void vibratePattern(Object rawPattern) {
         try {
-            Vibrator vibrator = (Vibrator) mHost.context.getSystemService(Context.VIBRATOR_SERVICE);
+            Vibrator vibrator = getVibrator();
             if (vibrator == null || !vibrator.hasVibrator()) return;
             JSONArray arr = RhinoBridge.toJsonArray(rawPattern);
             if (arr.length() == 0) return;
@@ -305,14 +313,10 @@ public final class DeviceApi {
         try {
             NotificationManager nm = (NotificationManager) mHost.context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel ch = new NotificationChannel(
-                        NOTIF_CHANNEL_ID, "ShortcutX 脚本通知", NotificationManager.IMPORTANCE_DEFAULT);
-                nm.createNotificationChannel(ch);
-            }
-            Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(mHost.context, NOTIF_CHANNEL_ID)
-                    : new Notification.Builder(mHost.context);
+            NotificationChannel ch = new NotificationChannel(
+                    NOTIF_CHANNEL_ID, "ShortcutX 脚本通知", NotificationManager.IMPORTANCE_DEFAULT);
+            nm.createNotificationChannel(ch);
+            Notification.Builder b = new Notification.Builder(mHost.context, NOTIF_CHANNEL_ID);
             b.setSmallIcon(android.R.drawable.ic_dialog_info)
                     .setContentTitle(title == null ? "ShortcutX" : title)
                     .setContentText(text == null ? "" : text)
@@ -375,7 +379,12 @@ public final class DeviceApi {
     }
 
     public boolean putSetting(String namespace, String key, String value) {
-        String ns = namespace == null ? "system" : namespace.toLowerCase(Locale.ROOT);
+        if (key == null || !key.matches("^[a-zA-Z0-9._-]+$")) {
+            mHost.log("device.putSetting invalid key: " + key);
+            return false;
+        }
+        String rawNs = namespace == null ? "system" : namespace.toLowerCase(Locale.ROOT);
+        String ns = ("secure".equals(rawNs) || "global".equals(rawNs)) ? rawNs : "system";
         try {
             if ("secure".equals(ns)) {
                 Settings.Secure.putString(mHost.context.getContentResolver(), key, value);
@@ -387,10 +396,9 @@ public final class DeviceApi {
             return true;
         } catch (Throwable ignored) {
             String cmd = value == null
-                    ? "settings delete " + ns + " " + key
-                    : "settings put " + ns + " " + key + " '" + value.replace("'", "'\\''") + "'";
-            mHost.shell(cmd);
-            return true;
+                    ? "settings delete " + ns + " " + RootShell.quote(key)
+                    : "settings put " + ns + " " + RootShell.quote(key) + " " + RootShell.quote(value);
+            return RootShell.exec(false, cmd, 5000L, mHost.processTracker()).isOk();
         }
     }
 

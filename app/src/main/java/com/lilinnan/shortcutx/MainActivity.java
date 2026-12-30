@@ -62,6 +62,14 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends BaseActivity {
 
+    /** R3-15: shared bounded background pool (avoids leaking one thread per UI refresh/action). */
+    private static final java.util.concurrent.ExecutorService BG_EXECUTOR =
+            Executors.newFixedThreadPool(2, r -> {
+                Thread t = new Thread(r, "shortcutx-main-bg");
+                t.setDaemon(true);
+                return t;
+            });
+
     private static final int REQ_IMPORT_JS = 1001;
     private static final int REQ_EXPORT_BACKUP = 1002;
     private static final int REQ_IMPORT_BACKUP = 1003;
@@ -75,6 +83,7 @@ public class MainActivity extends BaseActivity {
     private Boolean mRootGranted = null;
     private String mPendingFridaOwnerScriptId = null;
     private Runnable mFridaDialogRefresher = null;
+    private final Runnable mRunStateListener = () -> runOnUiThread(this::refreshAllTabs);
 
     private AuroraBackgroundView mAurora;
     private MainShellController mShell;
@@ -144,7 +153,7 @@ public class MainActivity extends BaseActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        // Official Kyant0/AndroidLiquidGlass Compose shell (LayerBackdrop + draggable magnifying LiquidBottomTabs)
+        // Material 3 TopAppBar + Kyant0 Liquid Glass floating bottom dock
         mShell = LiquidGlassHost.attachMainShell(
                 this,
                 contentRoot,
@@ -156,10 +165,10 @@ public class MainActivity extends BaseActivity {
                     }
                 },
                 (statusTop, navBottom, imeBottom, imeVisible) -> {
-                    int topPad = statusTop + UiKit.dp(this, 64);
+                    int topPad = statusTop + UiKit.dp(this, 68);
                     int bottomPad = imeVisible
-                            ? imeBottom + UiKit.dp(this, 14)
-                            : Math.max(UiKit.dp(this, 114), navBottom + UiKit.dp(this, 100));
+                            ? UiKit.dp(this, 14)
+                            : (navBottom + UiKit.dp(this, 96));
                     mLastTopPad = topPad;
                     mLastBottomPad = bottomPad;
                     for (TabPageFragment f : findAllTabFragments()) {
@@ -174,9 +183,19 @@ public class MainActivity extends BaseActivity {
         applyThemeChrome();
         handleCapturedActivityIntent(getIntent());
 
-        if (ApiServer.isEnabled(this)) {
-            ApiServerService.start(this);
+        ScriptEngine.addRunStateListener(mRunStateListener);
+        com.lilinnan.shortcutx.dialog.DialogManager.addUiStateListener(mRunStateListener);
+
+        if (McpServer.isEnabled(this)) {
+            McpServerService.start(this);
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        ScriptEngine.removeRunStateListener(mRunStateListener);
+        com.lilinnan.shortcutx.dialog.DialogManager.removeUiStateListener(mRunStateListener);
+        super.onDestroy();
     }
 
     @Override
@@ -405,7 +424,7 @@ public class MainActivity extends BaseActivity {
     public void fetchAndSaveFromUrl(final String rawUrl, final String existingId) {
         final String url = ScriptStore.normalizeRemoteUrl(rawUrl);
         Toast.makeText(this, "正在拉取...", Toast.LENGTH_SHORT).show();
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG_EXECUTOR.execute(() -> {
             String code = mApi.net.get(url);
             runOnUiThread(() -> {
                 if (code == null || code.trim().isEmpty()) {
@@ -470,7 +489,7 @@ public class MainActivity extends BaseActivity {
     // =========================================================================
 
     private void checkRootAsync() {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG_EXECUTOR.execute(() -> {
             String out = mApi.shell.exec("id");
             final boolean ok = out != null && out.contains("uid=0");
             runOnUiThread(() -> {
@@ -502,7 +521,7 @@ public class MainActivity extends BaseActivity {
     }
 
     private void syncAllRulesAsync() {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        BG_EXECUTOR.execute(() -> {
             for (String action : ShortcutTriggers.all().keySet()) {
                 TriggerRuleStore.Rule rule = TriggerRuleStore.get(this, action);
                 if (TriggerRuleStore.hasAnyActiveRule(rule)) {
@@ -531,14 +550,8 @@ public class MainActivity extends BaseActivity {
         if (w != null) {
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
             w.setGravity(Gravity.CENTER);
-            w.setDimAmount(0.32f);
+            w.setDimAmount(0.52f);
             w.setWindowAnimations(0);
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                android.view.WindowManager.LayoutParams lp = w.getAttributes();
-                lp.setBlurBehindRadius(48);
-                w.setAttributes(lp);
-            }
         }
         dialog.setCanceledOnTouchOutside(true);
 
@@ -738,7 +751,7 @@ public class MainActivity extends BaseActivity {
         }
         final Runnable refresher = () -> {
             if (!badgeUpdaters.isEmpty()) {
-                Executors.newSingleThreadExecutor().execute(() -> {
+                BG_EXECUTOR.execute(() -> {
                     for (Runnable u : badgeUpdaters) u.run();
                 });
             }

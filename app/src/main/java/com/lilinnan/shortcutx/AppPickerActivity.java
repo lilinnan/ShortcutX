@@ -90,7 +90,7 @@ public class AppPickerActivity extends BaseActivity {
 
         final LinearLayout contentCol = new LinearLayout(this);
         contentCol.setOrientation(LinearLayout.VERTICAL);
-        contentCol.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 76), UiKit.dp(this, 14), UiKit.dp(this, 12));
+        contentCol.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 12));
 
         mSearchInput = UiKit.makeSearchInput(this, mLight, "搜索应用或包名", "");
         contentCol.addView(mSearchInput);
@@ -103,19 +103,16 @@ public class AppPickerActivity extends BaseActivity {
         mLoadingText.setPadding(0, UiKit.dp(this, 24), 0, UiKit.dp(this, 24));
         contentCol.addView(mLoadingText);
 
-        // iOS 26 Inset Grouped frosted glass container wrapping ListView
+        // Clean Material 3 tonal container wrapping ListView
         FrameLayout listCard = new FrameLayout(this);
-        listCard.setBackground(new com.lilinnan.shortcutx.ui.LiquidGlassRimDrawable(
+        listCard.setBackground(UiKit.glassSurface(
                 this,
-                mLight ? 0xF2FFFFFF : 0xD81C1C1E,
-                mLight ? 0x0A000000 : 0x12FFFFFF,
-                mLight ? 0xFFFFFFFF : 0x20FFFFFF,
-                20f,
-                0.75f,
-                (float) Math.toRadians(45.0),
-                2.2f
+                ThemeManager.cardTop(mLight),
+                ThemeManager.cardBottom(mLight),
+                ThemeManager.cardStroke(mLight),
+                16
         ));
-        UiKit.applyRoundedOutline(listCard, UiKit.dp(this, 20));
+        UiKit.applyRoundedOutline(listCard, UiKit.dp(this, 16));
 
         mListView = new ListView(this);
         mListView.setDivider(new ColorDrawable(ThemeManager.divider(mLight)));
@@ -264,7 +261,7 @@ public class AppPickerActivity extends BaseActivity {
                 this::handleBack,
                 (statusTop, navBottom, imeBottom, imeVisible) -> contentCol.setPadding(
                         UiKit.dp(this, 14),
-                        statusTop + UiKit.dp(this, 62),
+                        UiKit.dp(this, 10),
                         UiKit.dp(this, 14),
                         Math.max(UiKit.dp(this, 12), Math.max(navBottom, imeBottom) + UiKit.dp(this, 8))
                 )

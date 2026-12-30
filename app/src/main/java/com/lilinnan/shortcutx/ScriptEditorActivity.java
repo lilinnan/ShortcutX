@@ -108,7 +108,7 @@ public class ScriptEditorActivity extends BaseActivity {
 
         final LinearLayout contentCol = new LinearLayout(this);
         contentCol.setOrientation(LinearLayout.VERTICAL);
-        contentCol.setPadding(0, UiKit.dp(this, 64), 0, 0);
+        contentCol.setPadding(0, 0, 0, 0);
 
         mEditor = new CodeEditor(this);
         mEditor.setTypefaceText(Typeface.MONOSPACE);
@@ -259,7 +259,7 @@ public class ScriptEditorActivity extends BaseActivity {
                 this::finish,
                 (statusTop, navBottom, imeBottom, imeVisible) -> contentCol.setPadding(
                         0,
-                        statusTop + UiKit.dp(this, 56),
+                        0,
                         0,
                         Math.max(navBottom, imeBottom)
                 )
@@ -446,6 +446,16 @@ public class ScriptEditorActivity extends BaseActivity {
 
     private void runWithConsole() {
         saveCurrent(false);
+        ScriptStore.HeaderMeta hm = ScriptStore.parseFullHeaderMeta(mEditor.getText().toString(), "");
+        if (hm.isModule) {
+            mConsolePanel.setVisibility(View.VISIBLE);
+            mConsoleHeader.setText("无法运行 · 模块脚本");
+            mConsoleHeader.setTextColor(ThemeManager.WARN);
+            mConsoleBody.setText("此脚本声明了 // @module，无法单独运行。\n请在其他脚本中通过 require(\"" + mScriptId + "\") 导入调用。");
+            mConsoleBody.setTextColor(ThemeManager.textSecondary(mLight));
+            Toast.makeText(this, "模块脚本无法单独运行", Toast.LENGTH_SHORT).show();
+            return;
+        }
         mConsolePanel.setVisibility(View.VISIBLE);
         mConsoleHeader.setText("运行中...");
         mConsoleHeader.setTextColor(ThemeManager.WARN);
@@ -537,8 +547,10 @@ public class ScriptEditorActivity extends BaseActivity {
             }
             return;
         }
-        String[] meta = ScriptStore.parseHeaderMeta(code, "未命名脚本");
-        ScriptStore.upsert(this, new ScriptItem(mScriptId, meta[0], meta[1], code, mIsBuiltIn, mSourceUrl));
+        ScriptStore.HeaderMeta meta = ScriptStore.parseFullHeaderMeta(code, "未命名脚本");
+        ScriptStore.upsert(this, new ScriptItem(
+                mScriptId, meta.name, meta.description, code, mIsBuiltIn, mSourceUrl
+        ));
         if (showToast) {
             Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
         }

@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.lilinnan.shortcutx"
-        minSdk = 28
+        minSdk = 35
         targetSdk = 35
         versionCode = 100
         versionName = "1.0.0"
@@ -34,10 +34,17 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
     compileOnly("de.robv.android.xposed:api:82")
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
     implementation("org.mozilla:rhino:1.7.15")
     implementation("io.github.Rosemoe.sora-editor:editor:0.23.6")
 

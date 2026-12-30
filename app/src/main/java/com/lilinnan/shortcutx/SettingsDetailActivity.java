@@ -50,14 +50,14 @@ import java.util.concurrent.Executors;
  * Dedicated subpage Activity for Settings detail screens:
  * - {@link #PAGE_ACCENT}: Theme accent color picker with live preview
  * - {@link #PAGE_AI}: AI model provider, credentials, and connectivity test
- * - {@link #PAGE_API}: Local HTTP API server toggle, endpoint, and token
+ * - {@link #PAGE_MCP}: Local MCP server toggle, Bearer token, CLI command, and client config
  */
 public class SettingsDetailActivity extends BaseActivity {
 
     public static final String EXTRA_PAGE = "settings_page";
     public static final String PAGE_ACCENT = "accent";
     public static final String PAGE_AI = "ai";
-    public static final String PAGE_API = "api";
+    public static final String PAGE_MCP = "mcp";
     public static final String PAGE_BACKUP = "backup";
 
     private static final int REQ_EXPORT_BACKUP = 3001;
@@ -101,7 +101,7 @@ public class SettingsDetailActivity extends BaseActivity {
 
         mContent = new LinearLayout(this);
         mContent.setOrientation(LinearLayout.VERTICAL);
-        mContent.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 96), UiKit.dp(this, 14), UiKit.dp(this, 32));
+        mContent.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 14), UiKit.dp(this, 14), UiKit.dp(this, 28));
         scroll.addView(mContent);
 
         contentRoot.addView(scroll, new FrameLayout.LayoutParams(
@@ -115,9 +115,9 @@ public class SettingsDetailActivity extends BaseActivity {
                 this::finish,
                 (statusTop, navBottom, imeBottom, imeVisible) -> mContent.setPadding(
                         UiKit.dp(this, 14),
-                        statusTop + UiKit.dp(this, 64),
                         UiKit.dp(this, 14),
-                        Math.max(navBottom, imeBottom) + UiKit.dp(this, 28)
+                        UiKit.dp(this, 14),
+                        Math.max(navBottom, imeBottom) + UiKit.dp(this, 24)
                 )
         );
 
@@ -130,8 +130,8 @@ public class SettingsDetailActivity extends BaseActivity {
                 return "主题色";
             case PAGE_AI:
                 return "AI 模型";
-            case PAGE_API:
-                return "本机 API";
+            case PAGE_MCP:
+                return "MCP 服务";
             case PAGE_BACKUP:
                 return "备份与恢复";
             default:
@@ -146,8 +146,8 @@ public class SettingsDetailActivity extends BaseActivity {
             renderAccentPage();
         } else if (PAGE_AI.equals(mPage)) {
             renderAiPage();
-        } else if (PAGE_API.equals(mPage)) {
-            renderApiPage();
+        } else if (PAGE_MCP.equals(mPage)) {
+            renderMcpPage();
         } else if (PAGE_BACKUP.equals(mPage)) {
             renderBackupPage();
         }
@@ -405,16 +405,18 @@ public class SettingsDetailActivity extends BaseActivity {
     }
 
     // =========================================================================
-    // Page 3: Local HTTP API Server
+    // Page 3: Local MCP Server (Model Context Protocol)
     // =========================================================================
 
-    private void renderApiPage() {
-        boolean running = ApiServer.isRunning();
-        final String endpoint = "http://127.0.0.1:" + ApiServer.PORT;
+    private void renderMcpPage() {
+        boolean running = McpServer.isRunning();
+        final String endpoint = McpServer.getEndpointUrl();
+        final String cliCmd = McpServer.getCliStartCommand();
+        final String token = McpServer.getOrCreateToken(this);
+        final String finalConfig = McpServer.buildClientConfigString(this, true);
 
         LinearLayout statusGroup = UiKit.makeGroupCard(this, mLight);
 
-        // Toggle row
         LinearLayout toggleRow = new LinearLayout(this);
         toggleRow.setOrientation(LinearLayout.HORIZONTAL);
         toggleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -424,72 +426,113 @@ public class SettingsDetailActivity extends BaseActivity {
         UiKit.applyPressEffect(toggleRow, mLight);
 
         TextView toggleLabel = new TextView(this);
-        toggleLabel.setText("启用本机 HTTP API");
+        toggleLabel.setText("启用本机 MCP 服务");
         toggleLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         toggleLabel.setTextColor(ThemeManager.textPrimary(mLight));
         toggleRow.addView(toggleLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final LiquidGlassToggleView sw = UiKit.makeToggleSwitch(this, mLight, running, checked -> {
-            ApiServer.setEnabled(this, checked);
-            if (checked) ApiServerService.start(this);
-            else ApiServerService.stop(this);
+            McpServer.setEnabled(this, checked);
+            if (checked) McpServerService.start(this);
+            else McpServerService.stop(this);
             toggleRow.postDelayed(this::renderPage, 220);
         });
         toggleRow.addView(sw);
         toggleRow.setOnClickListener(v -> {
             boolean next = !sw.isChecked();
             sw.setChecked(next);
-            ApiServer.setEnabled(this, next);
-            if (next) ApiServerService.start(this);
-            else ApiServerService.stop(this);
+            McpServer.setEnabled(this, next);
+            if (next) McpServerService.start(this);
+            else McpServerService.stop(this);
             toggleRow.postDelayed(this::renderPage, 220);
         });
         statusGroup.addView(toggleRow);
-
         statusGroup.addView(UiKit.makeInsetDivider(this, mLight));
 
         LinearLayout addrRow = UiKit.makeListRow(
                 this, mLight,
-                "监听地址", null,
+                "MCP 端点", "Streamable HTTP · JSON-RPC 2.0",
                 endpoint,
                 running ? ThemeManager.accent(this, mLight) : ThemeManager.textMuted(mLight),
                 false
         );
-        addrRow.setOnClickListener(v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("ShortcutX API", endpoint));
-                Toast.makeText(this, "已复制地址", Toast.LENGTH_SHORT).show();
-            }
-        });
+        addrRow.setOnClickListener(v -> copyText("MCP Endpoint", endpoint, "已复制 MCP 地址"));
         statusGroup.addView(addrRow);
+        statusGroup.addView(UiKit.makeInsetDivider(this, mLight));
+
+        LinearLayout tokRow = UiKit.makeListRow(
+                this, mLight,
+                "Bearer 令牌", "默认强制鉴权，防止本地恶意应用越权",
+                token,
+                ThemeManager.textSecondary(mLight),
+                false
+        );
+        tokRow.setOnClickListener(v -> copyText("MCP Token", token, "已复制令牌"));
+        statusGroup.addView(tokRow);
         mContent.addView(statusGroup);
 
-        // Token configuration card
-        mContent.addView(UiKit.makeSectionHeader(this, mLight, "安全认证"));
-        LinearLayout tokenCard = UiKit.makeCard(this, mLight, false);
-        tokenCard.addView(fieldLabel("访问令牌（可选）"));
-        final EditText tokenInput = UiKit.makeInput(this, mLight, "留空则不校验令牌", ApiServer.getToken(this), false);
-        tokenCard.addView(tokenInput);
-        mContent.addView(tokenCard);
+        // One-command CLI startup card
+        mContent.addView(UiKit.makeSectionHeader(this, mLight, "命令行启动并获取配置"));
+        LinearLayout cliCard = UiKit.makeCard(this, mLight, false);
+        TextView cliTv = new TextView(this);
+        cliTv.setText(cliCmd);
+        cliTv.setTypeface(Typeface.MONOSPACE);
+        cliTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        cliTv.setTextColor(ThemeManager.textPrimary(mLight));
+        cliTv.setTextIsSelectable(true);
+        cliCard.addView(cliTv);
+        mContent.addView(cliCard);
+
+        LiquidGlassButtonView copyCliBtn = LiquidViews.createButton(
+                this, "复制启动命令", LiquidGlassButtonView.VARIANT_SECONDARY, mLight,
+                42f, 14f, true, () -> copyText("ShortcutX MCP CLI", cliCmd, "已复制启动命令")
+        );
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.setMargins(0, 0, 0, UiKit.dp(this, 10));
+        mContent.addView(copyCliBtn, btnLp);
+
+        // Ready-to-paste MCP Client JSON config card
+        mContent.addView(UiKit.makeSectionHeader(this, mLight, "AI Agent MCP 配置（可直接添加）"));
+        LinearLayout cfgCard = UiKit.makeCard(this, mLight, false);
+        TextView cfgTv = new TextView(this);
+        cfgTv.setText(finalConfig);
+        cfgTv.setTypeface(Typeface.MONOSPACE);
+        cfgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        cfgTv.setTextColor(ThemeManager.textPrimary(mLight));
+        cfgTv.setTextIsSelectable(true);
+        cfgCard.addView(cfgTv);
+        mContent.addView(cfgCard);
 
         mHeaderSaveAction = null;
 
-        LiquidGlassButtonView saveBtn = LiquidViews.createButton(
-                this,
-                "保存令牌",
-                LiquidGlassButtonView.VARIANT_PRIMARY,
-                mLight,
-                44f,
-                15f,
-                true,
-                () -> {
-                    ApiServer.setToken(this, tokenInput.getText().toString());
-                    Toast.makeText(this, "已保存令牌", Toast.LENGTH_SHORT).show();
+        LiquidGlassButtonView copyCfgBtn = LiquidViews.createButton(
+                this, "复制 MCP 配置 JSON", LiquidGlassButtonView.VARIANT_PRIMARY, mLight,
+                44f, 15f, true, () -> copyText("ShortcutX MCP Config", finalConfig, "已复制 MCP 配置")
+        );
+        LinearLayout.LayoutParams btnLp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp2.setMargins(0, 0, 0, UiKit.dp(this, 8));
+        mContent.addView(copyCfgBtn, btnLp2);
+
+        LiquidGlassButtonView regenBtn = LiquidViews.createButton(
+                this, "重置 Bearer 令牌", LiquidGlassButtonView.VARIANT_SECONDARY, mLight,
+                42f, 14f, false, () -> {
+                    McpServer.regenerateToken(this);
+                    Toast.makeText(this, "已重新生成令牌", Toast.LENGTH_SHORT).show();
+                    renderPage();
                 }
         );
-        mContent.addView(saveBtn, new LinearLayout.LayoutParams(
+        mContent.addView(regenBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void copyText(String label, String text, String toastMsg) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
+        }
     }
 
     // =========================================================================

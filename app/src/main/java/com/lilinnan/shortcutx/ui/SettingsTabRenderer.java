@@ -16,8 +16,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.lilinnan.shortcutx.ApiServer;
 import com.lilinnan.shortcutx.MainActivity;
+import com.lilinnan.shortcutx.McpServer;
 import com.lilinnan.shortcutx.SettingsDetailActivity;
 import com.lilinnan.shortcutx.data.AiConfigStore;
 import com.lilinnan.shortcutx.data.ScriptStore;
@@ -87,19 +87,19 @@ public final class SettingsTabRenderer {
 
         container.addView(g1);
 
-        // Group 2: Local API & Backup
+        // Group 2: Local MCP Server & Backup
         LinearLayout g2 = UiKit.makeGroupCard(activity, light);
 
-        boolean apiRunning = ApiServer.isRunning();
-        LinearLayout apiRow = UiKit.makeListRow(
+        boolean mcpRunning = McpServer.isRunning();
+        LinearLayout mcpRow = UiKit.makeListRow(
                 activity, light,
-                "本机 API", null,
-                apiRunning ? ":" + ApiServer.PORT : "已关闭",
-                apiRunning ? ThemeManager.accent(light) : ThemeManager.textMuted(light),
+                "MCP 服务", "供 AI Agent 读写/调试脚本与 Frida",
+                mcpRunning ? "运行中 :" + McpServer.PORT : "已关闭",
+                mcpRunning ? ThemeManager.accent(light) : ThemeManager.textMuted(light),
                 true
         );
-        apiRow.setOnClickListener(v -> SettingsDetailActivity.open(activity, SettingsDetailActivity.PAGE_API));
-        g2.addView(apiRow);
+        mcpRow.setOnClickListener(v -> SettingsDetailActivity.open(activity, SettingsDetailActivity.PAGE_MCP));
+        g2.addView(mcpRow);
 
         g2.addView(UiKit.makeInsetDivider(activity, light));
 

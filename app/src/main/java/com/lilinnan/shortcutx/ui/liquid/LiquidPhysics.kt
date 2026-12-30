@@ -1,7 +1,6 @@
 package com.lilinnan.shortcutx.ui.liquid
 
 import android.graphics.RuntimeShader
-import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
@@ -226,10 +225,8 @@ internal class InteractiveHighlight(
     val pressProgress: Float get() = pressProgressAnimation.value
     val offset: Offset get() = positionAnimation.value - startPosition
 
-    private val shader: RuntimeShader? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            RuntimeShader(
-                """
+    private val shader: RuntimeShader = RuntimeShader(
+        """
 uniform float2 size;
 layout(color) uniform half4 color;
 uniform float radius;
@@ -240,29 +237,22 @@ half4 main(float2 coord) {
     float intensity = smoothstep(radius, radius * 0.5, dist);
     return color * intensity;
 }"""
-            )
-        } else {
-            null
-        }
+    )
 
     val modifier: Modifier = Modifier.drawWithContent {
         val progress = pressProgressAnimation.value
         if (progress > 0f) {
-            if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                drawRect(Color.White.copy(0.035f * progress), blendMode = BlendMode.Plus)
-                val pos = position(size, positionAnimation.value)
-                shader.setFloatUniform("size", size.width, size.height)
-                shader.setColorUniform("color", Color.White.copy(0.07f * progress).toArgb())
-                shader.setFloatUniform("radius", size.minDimension * 1.4f)
-                shader.setFloatUniform(
-                    "position",
-                    pos.x.fastCoerceIn(0f, size.width),
-                    pos.y.fastCoerceIn(0f, size.height)
-                )
-                drawRect(ShaderBrush(shader), blendMode = BlendMode.Plus)
-            } else {
-                drawRect(Color.White.copy(0.08f * progress), blendMode = BlendMode.Plus)
-            }
+            drawRect(Color.White.copy(0.035f * progress), blendMode = BlendMode.Plus)
+            val pos = position(size, positionAnimation.value)
+            shader.setFloatUniform("size", size.width, size.height)
+            shader.setColorUniform("color", Color.White.copy(0.07f * progress).toArgb())
+            shader.setFloatUniform("radius", size.minDimension * 1.4f)
+            shader.setFloatUniform(
+                "position",
+                pos.x.fastCoerceIn(0f, size.width),
+                pos.y.fastCoerceIn(0f, size.height)
+            )
+            drawRect(ShaderBrush(shader), blendMode = BlendMode.Plus)
         }
         drawContent()
     }

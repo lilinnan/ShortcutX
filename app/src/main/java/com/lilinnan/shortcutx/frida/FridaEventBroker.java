@@ -16,8 +16,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * Non-destructive pub/sub event broker for target-App {@code sx.emit} events consumed by
  * host scripts via {@code api.frida.subscribe(...)} and {@code api.frida.waitEvent(...)}.
  *
- * <p>Supports both package-wide subscriptions ({@code "com.foo.app"}) and process-specific
- * subscriptions ({@code "com.foo.app:tools"}).</p>
+ * <p>Supports package-wide ({@code "com.foo.app"}), process-specific ({@code "com.foo.app:tools"}),
+ * and user-specific ({@code "com.foo.app@999"}) subscriptions.</p>
  */
 public final class FridaEventBroker {
 
@@ -36,8 +36,10 @@ public final class FridaEventBroker {
         final String runToken;
         final String ownerScriptId;
         final String pkg;
-        /** Non-empty when caller explicitly subscribed to {@code pkg:suffix}; empty matches any process of {@code pkg}. */
+        /** Non-empty when caller explicitly subscribed to {@code pkg:suffix}; empty matches any process. */
         final String processFilter;
+        /** {@code >= 0} when caller explicitly subscribed to {@code @userId}; {@code -1} matches any user. */
+        final int userIdFilter;
         final String boundActionFilter;
         final boolean exclusive;
         final ReentrantLock lock = new ReentrantLock();
@@ -47,28 +49,33 @@ public final class FridaEventBroker {
         volatile long lastActiveMs = System.currentTimeMillis();
 
         EventWaiter(String key, String runToken, String ownerScriptId,
-                    String pkg, String processFilter, String boundActionFilter, boolean exclusive) {
+                    String pkg, String processFilter, int userIdFilter,
+                    String boundActionFilter, boolean exclusive) {
             this.key = key;
             this.runToken = runToken;
             this.ownerScriptId = ownerScriptId;
             this.pkg = pkg;
             this.processFilter = processFilter == null ? "" : processFilter.trim();
+            this.userIdFilter = userIdFilter;
             this.boundActionFilter = boundActionFilter == null ? "" : boundActionFilter.trim();
             this.exclusive = exclusive;
         }
 
         boolean acceptsProcess(String processName) {
-            if (processFilter.isEmpty()) return true;
-            return processFilter.equals(processName);
+            return processFilter.isEmpty() || processFilter.equals(processName);
+        }
+
+        boolean acceptsUser(int userId) {
+            return userIdFilter < 0 || userIdFilter == userId;
         }
 
         boolean acceptsAction(String action) {
-            if (boundActionFilter.isEmpty() || "*".equals(boundActionFilter)) return true;
-            return boundActionFilter.equals(action);
+            return boundActionFilter.isEmpty() || "*".equals(boundActionFilter)
+                    || boundActionFilter.equals(action);
         }
 
-        boolean offer(String processName, JSONObject evt) {
-            if (!acceptsProcess(processName)) return false;
+        boolean offer(String processName, int userId, JSONObject evt) {
+            if (!acceptsProcess(processName) || !acceptsUser(userId)) return false;
             String act = evt.optString("action", "");
             if (!acceptsAction(act)) return false;
             lock.lock();
@@ -135,19 +142,16 @@ public final class FridaEventBroker {
     }
 
     public static boolean deliver(String ownerScriptId, String pkg, String processName,
-                                  String action, String argsJson) {
-        return (deliverWithMode(ownerScriptId, pkg, processName, action, argsJson)
+                                  int userId, String action, String argsJson) {
+        return (deliverWithMode(ownerScriptId, pkg, processName, userId, action, argsJson)
                 & DELIVERY_CONSUMED) != 0;
     }
 
-    /**
-     * Delivers {@code sx.emit} to matching waiters, returning a bitmask of
-     * {@link #DELIVERY_CONSUMED} and {@link #DELIVERY_EXCLUSIVE}.
-     */
     public static int deliverWithMode(String ownerScriptId, String pkg, String processName,
-                                      String action, String argsJson) {
+                                      int userId, String action, String argsJson) {
         sweepIdleAdhocWaiters();
         String safeProc = FridaProtocol.normalizeProcessName(pkg, processName);
+        int safeUid = Math.max(0, userId);
         int mode = DELIVERY_NONE;
         JSONObject evt = new JSONObject();
         try {
@@ -159,6 +163,7 @@ public final class FridaEventBroker {
             }
             evt.put("pkg", pkg);
             evt.put("process", safeProc);
+            evt.put("userId", safeUid);
             evt.put("owner", ownerScriptId);
             evt.put("action", action);
             evt.put("args", args);
@@ -168,7 +173,7 @@ public final class FridaEventBroker {
         }
         for (EventWaiter w : WAITERS.values()) {
             if (w.pkg.equals(pkg) && w.ownerScriptId.equals(ownerScriptId)) {
-                if (w.offer(safeProc, evt)) {
+                if (w.offer(safeProc, safeUid, evt)) {
                     mode |= DELIVERY_CONSUMED;
                     if (w.exclusive) mode |= DELIVERY_EXCLUSIVE;
                 }
@@ -177,7 +182,6 @@ public final class FridaEventBroker {
         return mode;
     }
 
-    /** Removes stale ad-hoc subscriptions (created without a runToken and never closed). */
     private static void sweepIdleAdhocWaiters() {
         long now = System.currentTimeMillis();
         Iterator<Map.Entry<String, EventWaiter>> it = WAITERS.entrySet().iterator();
@@ -209,7 +213,7 @@ public final class FridaEventBroker {
         String procFilter = target.explicitProcess ? target.processName : "";
         EventWaiter waiter = new EventWaiter(
                 subKey, effectiveRunToken, ownerScriptId.trim(), target.pkg, procFilter,
-                actionFilter, exclusive);
+                target.userId, actionFilter, exclusive);
         WAITERS.put(subKey, waiter);
         return subKey;
     }
@@ -241,10 +245,11 @@ public final class FridaEventBroker {
         String effectiveRunToken = (runToken == null || runToken.isEmpty())
                 ? ("adhoc_" + Thread.currentThread().getId()) : runToken;
         String procFilter = target.explicitProcess ? target.processName : "";
-        String key = "shared::" + effectiveRunToken + "::" + target.pkg + "::" + procFilter;
+        String key = "shared::" + effectiveRunToken + "::" + target.pkg + "::" + procFilter + "::" + target.userId;
         sweepIdleAdhocWaiters();
         EventWaiter waiter = WAITERS.computeIfAbsent(
-                key, k -> new EventWaiter(k, effectiveRunToken, safeOwner, target.pkg, procFilter, "", false));
+                key, k -> new EventWaiter(k, effectiveRunToken, safeOwner, target.pkg,
+                        procFilter, target.userId, "", false));
         int timeout = timeoutMs <= 0 ? DEFAULT_TIMEOUT_MS : Math.max(100, Math.min(120_000, timeoutMs));
         try {
             return waiter.pollMatching(actionFilter, timeout);

@@ -13,16 +13,11 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Hardened Root shell helper for Frida fallback mailbox I/O, liveness verification, and
- * {@code .early} marker pre-sync.
+ * Hardened Root shell helper reserved strictly for host maintenance &amp; liveness probing
+ * ({@code pidof}, {@code alive.json} read, {@code .early}/{@code .processes} marker pre-sync,
+ * and runtime directory cleanup).
  *
- * <p>Key improvements over naive {@code ProcessBuilder("su", ...)} calls:</p>
- * <ul>
- *   <li>Caches whether {@code su --mount-master} is supported instead of double-forking on every call.</li>
- *   <li>Enforces strict execution timeouts so a hung {@code su} prompt never blocks threads forever.</li>
- *   <li>Explicitly distinguishes {@code suAvailable=false} (root error/timeout) from a genuine
- *       empty {@code pidof} result, preventing false offline status wipes.</li>
- * </ul>
+ * <p>No IPC mailbox traffic uses Root shell; all runtime RPC and callbacks travel over Binder.</p>
  */
 public final class FridaRootShell {
 
@@ -90,6 +85,20 @@ public final class FridaRootShell {
                 || out.contains("usage:");
     }
 
+    /**
+     * Checks whether a non-zero exit indicates {@code su} itself failed (missing binary or denied
+     * elevation), without misclassifying a child command's stdout that happens to contain text like
+     * "Permission denied".
+     */
+    static boolean isSuInvocationFailure(int exitCode, String output) {
+        if (exitCode == 126 || exitCode == 127) return true;
+        if (exitCode == 0 || output == null) return false;
+        String trimmed = output.trim();
+        return "Permission denied".equals(trimmed)
+                || trimmed.startsWith("su:")
+                || trimmed.contains("su: Permission denied");
+    }
+
     private static SuResult runProcess(String[] argv, byte[] stdin, long timeoutMs) {
         Process p = null;
         try {
@@ -132,8 +141,7 @@ public final class FridaRootShell {
             }
             int code = proc.exitValue();
             String output = new String(outBuf.toByteArray(), StandardCharsets.UTF_8);
-            // Permission denied / su binary missing usually returns 126/127 or explicit denied message
-            if (code == 126 || code == 127 || output.contains("Permission denied")) {
+            if (isSuInvocationFailure(code, output)) {
                 return new SuResult(false, code, output);
             }
             return new SuResult(true, code, output);
@@ -153,33 +161,8 @@ public final class FridaRootShell {
         return "'" + (s == null ? "" : s.replace("'", "'\\''")) + "'";
     }
 
-    public static boolean writeAtomicFile(String dir, String fileName, byte[] payload, String tmpSuffix) {
-        try {
-            String d = shQuote(dir);
-            String tmp = shQuote(dir + "/" + fileName + tmpSuffix);
-            String dst = shQuote(dir + "/" + fileName);
-            String shell = "[ -d " + d + " ] && cat > " + tmp + " && chmod 644 " + tmp + " && mv -f " + tmp + " " + dst;
-            SuResult r = exec(shell, payload);
-            if (!r.suAvailable || r.code != 0) {
-                Log.w(TAG, "writeAtomicFile failed rc=" + r.code + " avail=" + r.suAvailable);
-                return false;
-            }
-            return true;
-        } catch (Throwable t) {
-            Log.w(TAG, "writeAtomicFile error: " + t.getMessage());
-            return false;
-        }
-    }
-
     public static String readFile(String path) {
         SuResult r = exec("cat " + shQuote(path) + " 2>/dev/null", null);
-        if (!r.suAvailable || r.code != 0 || r.out.isEmpty()) return null;
-        return r.out;
-    }
-
-    public static String readAndDeleteFile(String path) {
-        String q = shQuote(path);
-        SuResult r = exec("if [ -f " + q + " ]; then cat " + q + " && rm -f " + q + "; fi", null);
         if (!r.suAvailable || r.code != 0 || r.out.isEmpty()) return null;
         return r.out;
     }
@@ -222,21 +205,13 @@ public final class FridaRootShell {
     public static void cleanupTargetRuntime(String rootDir) {
         if (rootDir == null || rootDir.isEmpty()) return;
         String d = rootDir.trim();
-        // Strict safety guard: only ever remove a target App's files/shortcutx directory.
         if (!d.startsWith("/data/") || !d.endsWith("/files/" + FridaProtocol.DATA_DIR_NAME) || d.contains("..")) {
             return;
         }
         exec("rm -rf " + shQuote(d), null);
     }
 
-    /**
-     * Checks running PIDs for a batch of process names in a single {@code su} invocation.
-     * Uses an explicit sentinel line so root failure is never mistaken for "all processes dead".
-     *
-     * <p>Output uses {@code proc=pid1 pid2 ...} (process names cannot contain {@code '='}),
-     * unlike the legacy {@code proc:pids} format that broke on child processes like
-     * {@code com.foo.app:tools} because the first {@code ':'} was consumed as separator.</p>
-     */
+    /** Checks running PIDs for a batch of process names in a single {@code su} invocation. */
     public static PidofBatchResult batchPidof(List<String> processNames) {
         if (processNames == null || processNames.isEmpty()) {
             return new PidofBatchResult(true, Collections.emptyMap());

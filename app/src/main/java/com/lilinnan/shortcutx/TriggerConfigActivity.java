@@ -4,7 +4,6 @@ import androidx.activity.ComponentActivity;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -79,7 +78,7 @@ public class TriggerConfigActivity extends BaseActivity {
 
         mContent = new LinearLayout(this);
         mContent.setOrientation(LinearLayout.VERTICAL);
-        mContent.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 96), UiKit.dp(this, 14), UiKit.dp(this, 32));
+        mContent.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 24));
         scroll.addView(mContent);
 
         contentRoot.addView(scroll, new FrameLayout.LayoutParams(
@@ -93,9 +92,9 @@ public class TriggerConfigActivity extends BaseActivity {
                 this::finish,
                 (statusTop, navBottom, imeBottom, imeVisible) -> mContent.setPadding(
                         UiKit.dp(this, 14),
-                        statusTop + UiKit.dp(this, 64),
+                        UiKit.dp(this, 12),
                         UiKit.dp(this, 14),
-                        Math.max(navBottom, imeBottom) + UiKit.dp(this, 28)
+                        Math.max(navBottom, imeBottom) + UiKit.dp(this, 24)
                 )
         );
 
@@ -134,7 +133,7 @@ public class TriggerConfigActivity extends BaseActivity {
         final String pkg = captured.contains("/") ? captured.substring(0, captured.indexOf('/')) : captured;
         final boolean hasActivity = captured.contains("/");
         final TriggerRuleStore.Rule rule = TriggerRuleStore.get(this, mAction);
-        final List<ScriptItem> scripts = ScriptStore.getAll(this);
+        final List<ScriptItem> scripts = ScriptStore.getRunnableScripts(this);
 
         if (!hasActivity) {
             pickActionForTarget(rule, scripts, pkg);
@@ -174,7 +173,7 @@ public class TriggerConfigActivity extends BaseActivity {
     private void renderAll() {
         mContent.removeAllViews();
         final TriggerRuleStore.Rule rule = TriggerRuleStore.get(this, mAction);
-        final List<ScriptItem> scripts = ScriptStore.getAll(this);
+        final List<ScriptItem> scripts = ScriptStore.getRunnableScripts(this);
         final String currentDef = resolveCurrentDefault(rule);
 
         boolean isBlock = TriggerRuleStore.SPECIAL_BLOCK.equals(currentDef);
@@ -469,7 +468,7 @@ public class TriggerConfigActivity extends BaseActivity {
     }
 
     private void startFloatingCapture() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+        if (!Settings.canDrawOverlays(this)) {
             Executors.newSingleThreadExecutor().execute(() -> {
                 mApi.shell.exec("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow");
                 runOnUiThread(() -> {
@@ -569,7 +568,7 @@ public class TriggerConfigActivity extends BaseActivity {
         if (TextUtils.isEmpty(key)) return;
         if (requestCode == REQ_PICK_APP_RULE) {
             TriggerRuleStore.Rule rule = TriggerRuleStore.get(this, mAction);
-            pickActionForTarget(rule, ScriptStore.getAll(this), key.trim());
+            pickActionForTarget(rule, ScriptStore.getRunnableScripts(this), key.trim());
         }
     }
 }

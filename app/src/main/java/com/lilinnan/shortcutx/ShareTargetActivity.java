@@ -9,7 +9,6 @@ import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.widget.Toast;
@@ -83,7 +82,7 @@ public class ShareTargetActivity extends ComponentActivity {
         }
         final String sharedText = text;
         String directId = intent.getStringExtra(EXTRA_DIRECT_SCRIPT_ID);
-        if (TextUtils.isEmpty(directId) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (TextUtils.isEmpty(directId)) {
             String scId = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID);
             if (scId != null && scId.startsWith("share_")) {
                 directId = scId.substring(6);
@@ -149,7 +148,7 @@ public class ShareTargetActivity extends ComponentActivity {
     }
 
     private void showScriptChooser(final String sharedText, final ArrayList<String> files, final String mime) {
-        final List<ScriptItem> all = ScriptStore.getAll(this);
+        final List<ScriptItem> all = ScriptStore.getRunnableScripts(this);
         final java.util.Set<String> enabledIds = ScriptStore.getShareEnabledIds(this);
         final List<ScriptItem> scripts = new ArrayList<>();
         if (!enabledIds.isEmpty()) {
@@ -193,11 +192,7 @@ public class ShareTargetActivity extends ComponentActivity {
             svc.putExtra(ScriptRunnerService.EXTRA_SHARED_MIME, mime == null ? "" : mime);
             svc.putStringArrayListExtra(ScriptRunnerService.EXTRA_SHARED_FILES,
                     files == null ? new ArrayList<String>() : files);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(svc);
-            } else {
-                startService(svc);
-            }
+            startForegroundService(svc);
         } catch (Throwable t) {
             Toast.makeText(this, "启动脚本失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
             ScriptStore.appendLog(this, "分享启动脚本失败: " + t.getMessage());

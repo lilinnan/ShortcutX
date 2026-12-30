@@ -66,10 +66,11 @@
         <activity
             android:name=".OverlayDialogActivity"
             android:exported="true"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
+            android:taskAffinity="com.lilinnan.shortcutx.scriptui"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/Theme.ShortcutX.OverlayDialog" />
 
         <activity
             android:name=".AppPickerActivity"
@@ -119,7 +120,7 @@
             android:foregroundServiceType="specialUse" />
 
         <service
-            android:name=".ApiServerService"
+            android:name=".McpServerService"
             android:exported="false"
             android:foregroundServiceType="specialUse" />
 
@@ -129,23 +130,11 @@
             android:authorities="com.lilinnan.shortcutx.provider"
             android:exported="true" />
 
-        <!-- Dedicated one-time, UID-bound ContentProvider for Frida script provisioning -->
+        <!-- Dedicated UID-authenticated ContentProvider for Frida Binder handshake & rebind -->
         <provider
             android:name=".frida.FridaScriptProvider"
             android:authorities="com.lilinnan.shortcutx.frida.provider"
-            android:exported="true"
-            android:grantUriPermissions="true" />
-
-        <!-- Bidirectional Frida bridge receiver: script provisioning handshake (UID-bound one-time URI), events, and reverse callbacks -->
-        <receiver
-            android:name=".FridaScriptReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.lilinnan.shortcutx.action.FRIDA_NEED_SCRIPT" />
-                <action android:name="com.lilinnan.shortcutx.action.FRIDA_EVENT" />
-                <action android:name="com.lilinnan.shortcutx.action.FRIDA_CALLBACK" />
-            </intent-filter>
-        </receiver>
+            android:exported="true" />
 
         <!-- Shares screenshot files safely via content:// URIs -->
         <provider

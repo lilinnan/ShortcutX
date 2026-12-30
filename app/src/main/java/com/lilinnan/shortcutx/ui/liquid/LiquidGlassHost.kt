@@ -8,16 +8,28 @@ import android.view.ViewGroup
 import android.view.ViewParent
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
@@ -41,7 +54,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.lilinnan.shortcutx.ui.ThemeManager
 
 /**
- * Action descriptor for the floating Kyant0 Liquid Glass top header buttons.
+ * Action descriptor for TopAppBar buttons (Material 3 style).
  */
 data class HeaderAction @JvmOverloads constructor(
     val label: String?,
@@ -76,7 +89,7 @@ fun interface TabSelectedCallback {
 
 /**
  * Wraps an Android View tree so every scroll / invalidation of any descendant
- * notifies Compose's LayerBackdrop draw phase (zero recomposition, 60/120fps live refraction).
+ * notifies Compose's LayerBackdrop draw phase (60/120fps live refraction behind LiquidBottomTabs).
  */
 private class BackdropCaptureFrameLayout(
     context: Context,
@@ -120,7 +133,7 @@ private class BackdropCaptureFrameLayout(
 }
 
 /**
- * Controller for MainActivity's Kyant0 Liquid Glass shell.
+ * Controller for MainActivity's Material 3 shell + Kyant0 Liquid Glass bottom dock.
  */
 class MainShellController internal constructor(
     initialLight: Boolean,
@@ -143,7 +156,6 @@ class MainShellController internal constructor(
 
     fun setAccentColor(argb: Int) {
         accentArgb = argb
-        backdropDirtyTick.intValue++
     }
 
     fun setTheme(light: Boolean, accent: Int) {
@@ -154,7 +166,6 @@ class MainShellController internal constructor(
 
     fun setSelectedTab(index: Int) {
         selectedTab = index
-        backdropDirtyTick.intValue++
     }
 
     fun setTitle(text: String) {
@@ -171,7 +182,7 @@ class MainShellController internal constructor(
 }
 
 /**
- * Controller for subpage Activities (TriggerConfigActivity, ScriptEditorActivity, AppPickerActivity).
+ * Controller for subpage Activities (TriggerConfigActivity, ScriptEditorActivity, SettingsDetailActivity, AppPickerActivity).
  */
 class SubpageShellController internal constructor(
     initialLight: Boolean,
@@ -180,11 +191,9 @@ class SubpageShellController internal constructor(
     internal var isLight by mutableStateOf(initialLight)
     internal var title by mutableStateOf(initialTitle)
     internal var headerActions by mutableStateOf<List<HeaderAction>>(emptyList())
-    internal val backdropDirtyTick = mutableIntStateOf(0)
 
     fun setLightMode(light: Boolean) {
         isLight = light
-        backdropDirtyTick.intValue++
     }
 
     fun setTitle(text: String) {
@@ -196,23 +205,16 @@ class SubpageShellController internal constructor(
     }
 
     fun notifyContentChanged() {
-        backdropDirtyTick.intValue++
+        // No-op in flat Material 3 shell
     }
 }
 
 /**
- * Java-friendly entry point to host official Kyant0/AndroidLiquidGlass shells
- * around existing ShortcutX View hierarchies.
+ * Java-friendly Material 3 shell host wrapping ShortcutX View hierarchies.
  */
 object LiquidGlassHost {
 
     private val MAIN_TAB_LABELS = arrayOf("快捷键", "脚本", "日志", "设置")
-    private val MAIN_TAB_ICONS = intArrayOf(
-        LiquidIcon.SHORTCUT,
-        LiquidIcon.SCRIPT,
-        LiquidIcon.LOG,
-        LiquidIcon.SETTINGS
-    )
 
     @JvmStatic
     fun attachMainShell(
@@ -232,7 +234,7 @@ object LiquidGlassHost {
         val composeView = ComposeView(activity).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                MainLiquidShellContent(
+                MaterialMainShell(
                     controller = controller,
                     contentView = contentView,
                     onTabSelected = onTabSelected,
@@ -260,7 +262,7 @@ object LiquidGlassHost {
         val composeView = ComposeView(activity).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                SubpageLiquidShellContent(
+                MaterialSubpageShell(
                     controller = controller,
                     contentView = contentView,
                     onBack = onBack,
@@ -274,7 +276,122 @@ object LiquidGlassHost {
 }
 
 @Composable
-private fun MainLiquidShellContent(
+private fun MaterialTopBar(
+    title: String,
+    isLight: Boolean,
+    accentArgb: Int,
+    showBack: Boolean,
+    onBack: (() -> Unit)? = null,
+    actions: List<HeaderAction>
+) {
+    val bg = Color(ThemeManager.surface(isLight))
+    val titleColor = Color(ThemeManager.textPrimary(isLight))
+    val dividerColor = Color(ThemeManager.outlineVariant(isLight))
+    val chipFill = Color(ThemeManager.surfaceContainer(isLight))
+    val accent = Color(accentArgb)
+    val onAccent = Color(ThemeManager.onAccent(isLight))
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bg)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showBack && onBack != null) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(chipFill)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    LiquidVectorIcon(
+                        type = LiquidIcon.BACK,
+                        tint = titleColor,
+                        filled = false,
+                        size = 20.dp
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+            }
+
+            BasicText(
+                text = title,
+                style = TextStyle(
+                    color = titleColor,
+                    fontSize = if (showBack) 19.sp else 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp
+                ),
+                modifier = Modifier.weight(1f)
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (act in actions) {
+                    val isPrimary = act.fillTint != 0
+                    val pillBg = if (isPrimary) Color(act.fillTint) else chipFill
+                    val fg = if (isPrimary) onAccent else (if (act.textColor != 0) Color(act.textColor) else accent)
+                    if (act.label != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(pillBg)
+                                .clickable { act.onClick() }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = act.label,
+                                style = TextStyle(
+                                    color = fg,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (act.bold || isPrimary) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            )
+                        }
+                    } else if (act.iconType >= 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(pillBg)
+                                .clickable { act.onClick() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LiquidVectorIcon(
+                                type = act.iconType,
+                                tint = fg,
+                                filled = false,
+                                size = 19.dp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(dividerColor)
+        )
+    }
+}
+
+@Composable
+private fun MaterialMainShell(
     controller: MainShellController,
     contentView: View,
     onTabSelected: TabSelectedCallback,
@@ -289,22 +406,18 @@ private fun MainLiquidShellContent(
     val statusTopPx = WindowInsets.statusBars.getTop(density)
     val navBottomPx = WindowInsets.navigationBars.getBottom(density)
     val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val imeThresholdPx = with(density) { 110.dp.roundToPx() }
-    val imeVisible = imeBottomPx > imeThresholdPx
+    val imeVisible = imeBottomPx > with(density) { 110.dp.roundToPx() }
 
     LaunchedEffect(statusTopPx, navBottomPx, imeVisible) {
-        // AndroidView uses Modifier.imePadding(), so pass 0 for imeBottomPx to avoid double padding.
+        // Full-screen Box root so layerBackdrop & LiquidBottomTabs share exact (0,0) coordinates
         onInsets.onInsets(statusTopPx, navBottomPx, 0, imeVisible)
     }
 
-    // Ensure backdrop refreshes immediately on theme or accent change (no stale cached dock tint)
-    LaunchedEffect(isLight, controller.accentArgb) {
+    LaunchedEffect(isLight, controller.accentArgb, controller.selectedTab) {
         controller.backdropDirtyTick.intValue++
     }
 
-    // Real Kyant0 LayerBackdrop capturing the live Android View hierarchy
     val backdrop = rememberLayerBackdrop {
-        // Observe draw-only dirty tick so ScrollView scrolling re-captures at 60/120fps
         val tick = controller.backdropDirtyTick.intValue
         drawRect(fallbackBg)
         if (tick >= 0) {
@@ -312,8 +425,11 @@ private fun MainLiquidShellContent(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Live scrollable View content recorded into Kyant0 LayerBackdrop
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+    ) {
+        // 1. Full-screen scrollable Android View content captured into Kyant0 LayerBackdrop
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -335,17 +451,18 @@ private fun MainLiquidShellContent(
             }
         )
 
-        // 2. Top bar with feathered fade + floating Kyant0 Liquid Glass action pills
-        LiquidTopHeader(
-            title = controller.title,
-            isLightTheme = isLight,
-            backdrop = backdrop,
-            showBack = false,
-            actions = controller.headerActions,
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
+        // 2. Crisp Material 3 TopAppBar anchored at top
+        Box(modifier = Modifier.align(Alignment.TopCenter)) {
+            MaterialTopBar(
+                title = controller.title,
+                isLight = isLight,
+                accentArgb = controller.accentArgb,
+                showBack = false,
+                actions = controller.headerActions
+            )
+        }
 
-        // 3. Official Kyant0/AndroidLiquidGlass draggable magnifying LiquidBottomTabs dock
+        // 3. Floating Kyant0 Liquid Glass draggable magnifying bottom tab dock
         if (!imeVisible) {
             val tabLabels = arrayOf("快捷键", "脚本", "日志", "设置")
             val tabIcons = intArrayOf(
@@ -405,65 +522,57 @@ private fun MainLiquidShellContent(
 }
 
 @Composable
-private fun SubpageLiquidShellContent(
+private fun MaterialSubpageShell(
     controller: SubpageShellController,
     contentView: View,
     onBack: Runnable,
     onInsets: InsetsCallback
 ) {
     val isLight = controller.isLight
-    val fallbackBg = if (isLight) Color(0xFFF5F5F7) else Color(0xFF0B0B0E)
-
     val density = LocalDensity.current
-    val statusTopPx = WindowInsets.statusBars.getTop(density)
     val navBottomPx = WindowInsets.navigationBars.getBottom(density)
     val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val imeThresholdPx = with(density) { 110.dp.roundToPx() }
-    val imeVisible = imeBottomPx > imeThresholdPx
+    val imeVisible = imeBottomPx > with(density) { 110.dp.roundToPx() }
 
-    LaunchedEffect(statusTopPx, navBottomPx, imeVisible) {
-        // AndroidView uses Modifier.imePadding(), so pass 0 for imeBottomPx to avoid double padding.
-        onInsets.onInsets(statusTopPx, navBottomPx, 0, imeVisible)
+    LaunchedEffect(navBottomPx, imeVisible) {
+        onInsets.onInsets(0, navBottomPx, 0, imeVisible)
     }
 
-    val backdrop = rememberLayerBackdrop {
-        val tick = controller.backdropDirtyTick.intValue
-        drawRect(fallbackBg)
-        if (tick >= 0) {
-            drawContent()
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .imePadding()
-                .layerBackdrop(backdrop),
-            factory = { ctx ->
-                (contentView.parent as? ViewGroup)?.removeView(contentView)
-                BackdropCaptureFrameLayout(ctx) {
-                    controller.backdropDirtyTick.intValue++
-                }.apply {
-                    addView(
-                        contentView,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    )
-                }
-            }
-        )
-
-        LiquidTopHeader(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(ThemeManager.surface(isLight)))
+            .imePadding()
+    ) {
+        MaterialTopBar(
             title = controller.title,
-            isLightTheme = isLight,
-            backdrop = backdrop,
+            isLight = isLight,
+            accentArgb = ThemeManager.accent(isLight),
             showBack = true,
             onBack = { onBack.run() },
-            actions = controller.headerActions,
-            modifier = Modifier.align(Alignment.TopCenter)
+            actions = controller.headerActions
         )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    (contentView.parent as? ViewGroup)?.removeView(contentView)
+                    FrameLayout(ctx).apply {
+                        addView(
+                            contentView,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                }
+            )
+        }
     }
 }

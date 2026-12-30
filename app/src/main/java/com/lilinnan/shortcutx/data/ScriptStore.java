@@ -2,7 +2,6 @@ package com.lilinnan.shortcutx.data;
 
 import com.lilinnan.shortcutx.ScriptApi;
 import com.lilinnan.shortcutx.ScriptEngine;
-import com.lilinnan.shortcutx.frida.FridaScriptProvider;
 import com.lilinnan.shortcutx.frida.FridaStore;
 
 import android.content.Context;
@@ -11,7 +10,6 @@ import android.content.SharedPreferences;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.drawable.Icon;
-import android.os.Build;
 
 import com.lilinnan.shortcutx.R;
 import com.lilinnan.shortcutx.ShareTargetActivity;
@@ -55,12 +53,60 @@ public final class ScriptStore {
     private static final String KEY_LOGS_JSON = "logs_json";
     private static final int MAX_LOGS = 120;
 
-    public static String[] parseHeaderMeta(String code, String fallbackName) {
-        String name = fallbackName;
+    /** Dedicated lock & in-memory ring buffer so {@code api.log} never blocks script file I/O. */
+    private static final Object LOG_LOCK = new Object();
+    private static java.util.ArrayDeque<String> sLogRing;
+    private static final java.util.concurrent.atomic.AtomicBoolean sLogFlushScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final java.util.concurrent.ExecutorService LOG_WRITER =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "shortcutx-log-writer");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** Parsed header metadata extracted from leading {@code //} annotations of a script. */
+    public static final class HeaderMeta {
+        public final String name;
+        public final String description;
+        public final boolean isModule;
+        public final boolean allowReentrant;
+        public final List<String> keepAlivePackages;
+
+        public HeaderMeta(String name, String description, boolean isModule, List<String> keepAlivePackages) {
+            this(name, description, isModule, false, keepAlivePackages);
+        }
+
+        public HeaderMeta(String name, String description, boolean isModule, boolean allowReentrant, List<String> keepAlivePackages) {
+            this.name = name == null ? "" : name;
+            this.description = description == null ? "" : description;
+            this.isModule = isModule;
+            this.allowReentrant = allowReentrant;
+            this.keepAlivePackages = keepAlivePackages == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(keepAlivePackages);
+        }
+    }
+
+    /**
+     * Parses leading header annotations from a script:
+     * <ul>
+     *   <li>{@code // @name <title>}</li>
+     *   <li>{@code // @description <desc>} or {@code // @desc <desc>}</li>
+     *   <li>{@code // @module} (or {@code // @module true}) — marks a reusable module script</li>
+     *   <li>{@code // @reentrant} (aliases: {@code @concurrent}, {@code @allowConcurrent}) — allows concurrent re-entry of the same script</li>
+     *   <li>{@code // @keepAlive <pkg1, pkg2>} (aliases: {@code @unfreeze}, {@code @noRestrict})</li>
+     * </ul>
+     */
+    public static HeaderMeta parseFullHeaderMeta(String code, String fallbackName) {
+        String name = fallbackName == null ? "" : fallbackName;
         String desc = "";
+        boolean isModule = false;
+        boolean allowReentrant = false;
+        java.util.LinkedHashSet<String> keepAlive = new java.util.LinkedHashSet<>();
         if (code != null) {
             String[] lines = code.split("\\r?\\n");
-            int limit = Math.min(lines.length, 20);
+            int limit = Math.min(lines.length, 40);
             for (int i = 0; i < limit; i++) {
                 String line = lines[i].trim();
                 if (line.startsWith("//")) {
@@ -72,13 +118,64 @@ public final class ScriptStore {
                         desc = comment.substring(12).trim();
                     } else if (comment.startsWith("@desc")) {
                         desc = comment.substring(5).trim();
+                    } else if (comment.equals("@module") || comment.startsWith("@module ") || comment.startsWith("@module\t")) {
+                        String val = comment.length() > 7 ? comment.substring(7).trim() : "";
+                        isModule = val.isEmpty() || "true".equalsIgnoreCase(val) || "1".equals(val) || "yes".equalsIgnoreCase(val);
+                    } else if (matchesBoolTag(comment, "@reentrant")
+                            || matchesBoolTag(comment, "@concurrent")
+                            || matchesBoolTag(comment, "@allowConcurrent")) {
+                        allowReentrant = parseBoolTagValue(comment);
+                    } else if (comment.startsWith("@keepAlive") || comment.startsWith("@keepalive")
+                            || comment.startsWith("@unfreeze") || comment.startsWith("@noRestrict")) {
+                        int sp = comment.indexOf(' ');
+                        int tb = comment.indexOf('\t');
+                        int cut = (sp >= 0 && tb >= 0) ? Math.min(sp, tb) : Math.max(sp, tb);
+                        if (cut > 0) {
+                            String rawPkgs = comment.substring(cut + 1).trim();
+                            for (String part : rawPkgs.split("[,;\\s]+")) {
+                                String p = part.trim();
+                                if (p.matches("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")) {
+                                    keepAlive.add(p);
+                                }
+                            }
+                        }
                     }
                 } else if (!line.isEmpty()) {
                     break;
                 }
             }
         }
-        return new String[]{name, desc};
+        return new HeaderMeta(name, desc, isModule, allowReentrant, new ArrayList<>(keepAlive));
+    }
+
+    private static boolean matchesBoolTag(String comment, String tag) {
+        if (comment.equalsIgnoreCase(tag)) return true;
+        if (comment.length() > tag.length() && comment.regionMatches(true, 0, tag, 0, tag.length())) {
+            char next = comment.charAt(tag.length());
+            return next == ' ' || next == '\t';
+        }
+        return false;
+    }
+
+    private static boolean parseBoolTagValue(String comment) {
+        int sp = comment.indexOf(' ');
+        int tb = comment.indexOf('\t');
+        int cut = (sp >= 0 && tb >= 0) ? Math.min(sp, tb) : Math.max(sp, tb);
+        String val = cut > 0 ? comment.substring(cut + 1).trim() : "";
+        return val.isEmpty() || "true".equalsIgnoreCase(val) || "1".equals(val) || "yes".equalsIgnoreCase(val);
+    }
+
+    public static String[] parseHeaderMeta(String code, String fallbackName) {
+        HeaderMeta hm = parseFullHeaderMeta(code, fallbackName);
+        return new String[]{hm.name, hm.description};
+    }
+
+    public static boolean isModuleScript(String code) {
+        return parseFullHeaderMeta(code, "").isModule;
+    }
+
+    public static List<String> parseKeepAlivePackages(String code) {
+        return parseFullHeaderMeta(code, "").keepAlivePackages;
     }
 
     private static final String ASSETS_DEMO_DIR = "demo";
@@ -149,9 +246,7 @@ public final class ScriptStore {
         String prefName = ScriptApi.PREF_KV_PREFIX + scriptId;
         try {
             context.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                context.deleteSharedPreferences(prefName);
-            }
+            context.deleteSharedPreferences(prefName);
         } catch (Throwable ignored) {
         }
     }
@@ -180,7 +275,6 @@ public final class ScriptStore {
 
     /** Publishes enabled scripts as Direct Share targets via Android ShortcutManager. */
     public static void syncShareShortcuts(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return;
         try {
             ShortcutManager sm = context.getSystemService(ShortcutManager.class);
             if (sm == null) return;
@@ -203,13 +297,9 @@ public final class ScriptStore {
                         .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
                         .setCategories(cat)
                         .setRank(rank++)
-                        .setIntent(launch);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    b.setPerson(new android.app.Person.Builder().setName(label).build());
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    b.setLongLived(true);
-                }
+                        .setIntent(launch)
+                        .setPerson(new android.app.Person.Builder().setName(label).build())
+                        .setLongLived(true);
                 infos.add(b.build());
             }
             sm.setDynamicShortcuts(infos);
@@ -321,6 +411,15 @@ public final class ScriptStore {
         return result;
     }
 
+    /** Returns only runnable scripts (excluding {@code @module} library scripts). */
+    public static List<ScriptItem> getRunnableScripts(Context context) {
+        List<ScriptItem> out = new ArrayList<>();
+        for (ScriptItem item : getAll(context)) {
+            if (!item.isModule) out.add(item);
+        }
+        return out;
+    }
+
     public static synchronized ScriptItem findById(Context context, String id) {
         if (id == null || id.trim().isEmpty()) return null;
         ensureSeeded(context);
@@ -349,6 +448,7 @@ public final class ScriptStore {
                         ScriptPrefsXml.evictCache(dir.getName());
                         ScriptEngine.evictCompiledCache(dir.getName());
                         deleteRecursive(dir);
+                        FridaStore.invalidateOwnerTokenCache(dir.getName());
                     }
                 }
             }
@@ -384,11 +484,16 @@ public final class ScriptStore {
         if (dir != null && dir.exists()) {
             deleteRecursive(dir);
         }
+        FridaStore.invalidateOwnerTokenCache(id);
         try {
-            if (!affectedFridaPkgs.isEmpty()) {
-                FridaScriptProvider.clearScriptCacheForPackages(context, affectedFridaPkgs);
-            }
             FridaStore.pruneOrphanBridgeTokens(context);
+            // R3-13: packages still owned by other scripts must re-sync .early/.processes markers
+            // (the deleted script may have been the only one declaring @early / @process).
+            for (String p : affectedFridaPkgs) {
+                if (FridaStore.hasAnyOwnerForPackage(context, p)) {
+                    com.lilinnan.shortcutx.FridaHub.syncMarkersAsync(context, p);
+                }
+            }
         } catch (Throwable ignored) {
         }
         setShareEnabled(context, id, false);
@@ -614,42 +719,83 @@ public final class ScriptStore {
         return id;
     }
 
-    public static synchronized void appendLog(Context context, String message) {
-        SharedPreferences prefs = context.getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_LOGS_JSON, "[]");
+    private static java.util.ArrayDeque<String> ensureLogRingLocked(Context context) {
+        if (sLogRing != null) return sLogRing;
+        java.util.ArrayDeque<String> ring = new java.util.ArrayDeque<>(MAX_LOGS);
+        if (context != null) {
+            try {
+                SharedPreferences prefs = context.getApplicationContext()
+                        .getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE);
+                String raw = prefs.getString(KEY_LOGS_JSON, "[]");
+                JSONArray arr = new JSONArray(raw);
+                int limit = Math.min(arr.length(), MAX_LOGS);
+                for (int i = 0; i < limit; i++) {
+                    ring.addLast(arr.getString(i));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        sLogRing = ring;
+        return ring;
+    }
+
+    private static void scheduleLogFlush(Context context) {
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        if (!sLogFlushScheduled.compareAndSet(false, true)) return;
+        LOG_WRITER.execute(() -> {
+            try {
+                try {
+                    Thread.sleep(150L); // Coalesce bursts of api.log() into a single disk write
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                sLogFlushScheduled.set(false);
+                JSONArray arr = new JSONArray();
+                synchronized (LOG_LOCK) {
+                    if (sLogRing != null) {
+                        for (String s : sLogRing) arr.put(s);
+                    }
+                }
+                app.getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LOGS_JSON, arr.toString())
+                        .apply();
+            } catch (Throwable ignored) {
+                sLogFlushScheduled.set(false);
+            }
+        });
+    }
+
+    public static void appendLog(Context context, String message) {
         String ts = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(new Date());
-        String line = "[" + ts + "] " + message;
-        try {
-            JSONArray arr = new JSONArray(raw);
-            JSONArray next = new JSONArray();
-            next.put(line);
-            int limit = Math.min(arr.length(), MAX_LOGS - 1);
-            for (int i = 0; i < limit; i++) {
-                next.put(arr.getString(i));
+        String line = "[" + ts + "] " + (message == null ? "" : message);
+        synchronized (LOG_LOCK) {
+            java.util.ArrayDeque<String> ring = ensureLogRingLocked(context);
+            ring.addFirst(line);
+            while (ring.size() > MAX_LOGS) {
+                ring.removeLast();
             }
-            prefs.edit().putString(KEY_LOGS_JSON, next.toString()).apply();
-        } catch (Exception ignored) {
+        }
+        scheduleLogFlush(context);
+    }
+
+    public static List<String> getLogs(Context context) {
+        synchronized (LOG_LOCK) {
+            return new ArrayList<>(ensureLogRingLocked(context));
         }
     }
 
-    public static synchronized List<String> getLogs(Context context) {
-        SharedPreferences prefs = context.getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_LOGS_JSON, "[]");
-        List<String> list = new ArrayList<>();
-        try {
-            JSONArray arr = new JSONArray(raw);
-            for (int i = 0; i < arr.length(); i++) {
-                list.add(arr.getString(i));
-            }
-        } catch (Exception ignored) {
+    public static void clearLogs(Context context) {
+        synchronized (LOG_LOCK) {
+            if (sLogRing == null) sLogRing = new java.util.ArrayDeque<>(MAX_LOGS);
+            else sLogRing.clear();
         }
-        return list;
-    }
-
-    public static synchronized void clearLogs(Context context) {
-        context.getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_LOGS_JSON, "[]")
-                .apply();
+        if (context != null) {
+            context.getApplicationContext().getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_LOGS_JSON, "[]")
+                    .apply();
+        }
     }
 }

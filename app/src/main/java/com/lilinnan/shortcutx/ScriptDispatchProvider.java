@@ -9,49 +9,56 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
 
 /**
- * Authenticated cross-process IPC gateway strictly for {@code system_server} shortcut dispatch.
- *
- * <p>Accepts {@link #METHOD_RUN_SCRIPT} calls only from {@code system_server} (UID 1000) or
- * ShortcutX itself, handing execution off to {@link ScriptRunnerService}. Frida script
- * provisioning has been separated into {@link com.lilinnan.shortcutx.frida.FridaScriptProvider}.</p>
+ * Privileged ContentProvider receiving:
+ * <ul>
+ *   <li>{@code run_script}: shortcut dispatch calls from {@code system_server} ({@link MainHook})</li>
+ *   <li>{@code start_mcp} / {@code mcp_config} / {@code stop_mcp}: one-command CLI MCP startup
+ *       returning ready-to-paste {@code mcpServers} JSON config for AI agents</li>
+ * </ul>
  */
 public class ScriptDispatchProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "com.lilinnan.shortcutx.provider";
-    public static final Uri CONTENT_URI = Uri.parse("content://" + AUTHORITY);
+    private static final String TAG = "ShortcutX-Provider";
     public static final String METHOD_RUN_SCRIPT = "run_script";
+    public static final String METHOD_START_MCP = "start_mcp";
+    public static final String METHOD_MCP_CONFIG = "mcp_config";
+    public static final String METHOD_STOP_MCP = "stop_mcp";
+
     public static final String EXTRA_TRIGGER_ACTION = "trigger_action";
     public static final String EXTRA_SCREEN_LOCKED = "is_screen_locked";
     public static final String EXTRA_FOREGROUND_APP = "foreground_app";
 
-    private static final String TAG = "ShortcutX-Dispatch";
-
     @Override
     public boolean onCreate() {
-        Context ctx = getContext();
-        if (ctx != null) {
-            try {
-                FridaHub.ensureInitialized(ctx);
-            } catch (Throwable t) {
-                Log.e(TAG, "FridaHub init failed: " + t.getMessage());
-            }
-        }
         return true;
     }
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         Context ctx = getContext();
-        if (ctx == null || !METHOD_RUN_SCRIPT.equals(method)) return null;
+        if (ctx == null || method == null) return null;
 
         int callingUid = Binder.getCallingUid();
-        if (callingUid != Process.SYSTEM_UID && callingUid != Process.myUid()) {
+        boolean privileged = (callingUid == Process.SYSTEM_UID
+                || callingUid == Process.ROOT_UID
+                || callingUid == Process.SHELL_UID
+                || callingUid == Process.myUid());
+
+        if (METHOD_START_MCP.equals(method) || METHOD_MCP_CONFIG.equals(method) || METHOD_STOP_MCP.equals(method)) {
+            if (!privileged) {
+                throw new SecurityException("Unauthorized MCP control caller uid=" + callingUid);
+            }
+            return handleMcpControl(ctx, method, arg);
+        }
+
+        if (!METHOD_RUN_SCRIPT.equals(method)) return null;
+
+        if (callingUid != Process.SYSTEM_UID && callingUid != Process.ROOT_UID && callingUid != Process.myUid()) {
             Log.w(TAG, "Rejected unauthorized run_script call from uid=" + callingUid);
             throw new SecurityException("Unauthorized caller uid=" + callingUid);
         }
@@ -71,11 +78,7 @@ public class ScriptDispatchProvider extends ContentProvider {
         svc.putExtra(ScriptRunnerService.EXTRA_FG_APP, passedFg);
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(svc);
-            } else {
-                ctx.startService(svc);
-            }
+            ctx.startForegroundService(svc);
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start ScriptRunnerService: " + t.getMessage(), t);
         }
@@ -83,6 +86,36 @@ public class ScriptDispatchProvider extends ContentProvider {
         Bundle result = new Bundle();
         result.putBoolean("ok", true);
         return result;
+    }
+
+    private Bundle handleMcpControl(Context ctx, String method, String arg) {
+        Bundle out = new Bundle();
+        if (METHOD_STOP_MCP.equals(method)) {
+            McpServer.setEnabled(ctx, false);
+            McpServerService.stop(ctx);
+            McpServer.stop();
+            out.putBoolean("ok", true);
+            out.putBoolean("running", false);
+            return out;
+        }
+        if (METHOD_START_MCP.equals(method)) {
+            if ("reset_token".equalsIgnoreCase(arg == null ? "" : arg.trim())) {
+                McpServer.regenerateToken(ctx);
+            }
+            McpServer.setEnabled(ctx, true);
+            int port = McpServer.start(ctx);
+            McpServerService.start(ctx);
+            out.putBoolean("ok", port > 0);
+        } else {
+            out.putBoolean("ok", true);
+        }
+        out.putBoolean("running", McpServer.isRunning());
+        out.putInt("port", McpServer.PORT);
+        out.putString("url", McpServer.getEndpointUrl());
+        out.putString("token", McpServer.getOrCreateToken(ctx));
+        out.putString("adbForward", "adb forward tcp:" + McpServer.PORT + " tcp:" + McpServer.PORT);
+        out.putString("mcpConfigJson", McpServer.buildClientConfigString(ctx, false));
+        return out;
     }
 
     static boolean matchesForeground(String fgRaw, String ruleKey) {

@@ -213,6 +213,7 @@ public final class FridaApi {
     }
 
     public Object reload(String packageName, int timeoutMs) {
+        mHost.awaitKeepAlive(packageName);
         String raw = FridaHub.reload(mHost.context, mHost.scriptId, packageName, timeoutMs);
         return parseToJs(raw);
     }
@@ -222,6 +223,7 @@ public final class FridaApi {
     }
 
     public String statusJson(String packageName) {
+        mHost.awaitKeepAlive(packageName);
         return FridaHub.statusJson(mHost.context, mHost.scriptId, packageName == null ? "" : packageName.trim());
     }
 
@@ -238,6 +240,7 @@ public final class FridaApi {
     }
 
     public Object call(String packageName, String method, Object args, int timeoutMs) {
+        mHost.awaitKeepAlive(packageName);
         String argsJson;
         if (RhinoBridge.isNullOrUndefined(args)) {
             argsJson = "[]";

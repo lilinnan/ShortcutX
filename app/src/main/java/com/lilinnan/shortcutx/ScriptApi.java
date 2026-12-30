@@ -19,9 +19,11 @@ import com.lilinnan.shortcutx.api.ScreenApi;
 import com.lilinnan.shortcutx.api.ShellApi;
 import com.lilinnan.shortcutx.api.StoreApi;
 import com.lilinnan.shortcutx.api.UtilApi;
+import com.lilinnan.shortcutx.core.ScriptExecution;
 import com.lilinnan.shortcutx.data.ScriptStore;
 import com.lilinnan.shortcutx.dialog.DialogApi;
 
+import org.mozilla.javascript.Function;
 import org.mozilla.javascript.Scriptable;
 
 import java.util.Calendar;
@@ -30,7 +32,7 @@ import java.util.Calendar;
  * Modular host API exposed to JavaScript scripts as the global object {@code api}.
  *
  * <p>Top-level primitives: {@link #log}, {@link #toast}, {@link #sleep}, {@link #sleepUntil},
- * {@link #getScriptId}.</p>
+ * {@link #getScriptId}, {@link #onStop}, {@link #isStopped}.</p>
  *
  * <p>Domain namespaces: {@link #ui}, {@link #app}, {@link #screen}, {@link #net}, {@link #ai},
  * {@link #store}, {@link #fs}, {@link #clipboard}, {@link #device}, {@link #media},
@@ -39,6 +41,7 @@ import java.util.Calendar;
 public class ScriptApi {
 
     private static final String TAG = "ShortcutX-Script";
+    private static final Handler SHARED_MAIN_HANDLER = new Handler(Looper.getMainLooper());
     /** Unified prefix returned by {@code api.ai.chat} on error so callers can distinguish errors from model output. */
     public static final String AI_ERROR_PREFIX = "【AI错误】";
     /** Legacy SharedPreferences prefix cleaned up when deleting a script's storage. */
@@ -46,7 +49,7 @@ public class ScriptApi {
 
     private final Context mContext;
     private final String mScriptId;
-    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private final ScriptExecution mExecution;
 
     /** Declarative dialog engine ({@code api.ui.*}). */
     public final DialogApi ui;
@@ -54,7 +57,7 @@ public class ScriptApi {
     public final AppApi app;
     /** Screen capture, display info, touch/key automation, and image helpers ({@code api.screen.*}). */
     public final ScreenApi screen;
-    /** HTTP requests, file upload, network diagnostics, and URL parsing ({@code api.net.*}). */
+    /** HTTP requests, downloads, file upload, network diagnostics, and URL parsing ({@code api.net.*}). */
     public final NetApi net;
     /** OpenAI-compatible multimodal chat ({@code api.ai.*}). */
     public final AiApi ai;
@@ -76,18 +79,23 @@ public class ScriptApi {
     public final UtilApi util;
 
     public ScriptApi(Context context) {
-        this(context, null, null, null);
+        this(context, null, null, null, null);
     }
 
     public ScriptApi(Context context, String scriptId) {
-        this(context, scriptId, null, null);
+        this(context, scriptId, null, null, null);
     }
 
     public ScriptApi(Context context, String scriptId, String runToken, Scriptable scope) {
+        this(context, scriptId, runToken, scope, null);
+    }
+
+    public ScriptApi(Context context, String scriptId, String runToken, Scriptable scope, ScriptExecution execution) {
         this.mContext = context.getApplicationContext();
         this.mScriptId = (scriptId == null || scriptId.trim().isEmpty()) ? null : scriptId.trim();
+        this.mExecution = execution;
 
-        ApiHost host = new ApiHost(this.mContext, this.mScriptId, runToken, scope, this);
+        ApiHost host = new ApiHost(this.mContext, this.mScriptId, runToken, scope, this, execution);
         this.ui = new DialogApi(this.mContext, this, runToken, scope);
         this.shell = new ShellApi(host);
         this.store = new StoreApi(host);
@@ -103,17 +111,50 @@ public class ScriptApi {
         this.frida = new FridaApi(host);
     }
 
+    /** Lightweight static Toast helper without constructing a full {@link ScriptApi}. */
+    public static void showToast(Context context, String message) {
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        final String text = message == null ? "" : message;
+        SHARED_MAIN_HANDLER.post(() -> Toast.makeText(app, text, Toast.LENGTH_SHORT).show());
+    }
+
     public String getScriptId() {
         return mScriptId == null ? "" : mScriptId;
     }
 
     // =========================================================================
-    // Top-level Primitives
+    // Top-level Primitives & Stop Lifecycle
     // =========================================================================
 
+    /**
+     * Registers a cleanup listener invoked when the user clicks "停止" in the notification or calls
+     * {@code stop_script} via MCP. Multiple listeners may be registered; all run in registration
+     * order inside a bounded cleanup window before the script exits.
+     */
+    public void onStop(Object fn) {
+        if (mExecution != null && fn instanceof Function) {
+            mExecution.addStopCallback((Function) fn);
+        }
+    }
+
+    /** Returns {@code true} once the user has requested this script run to stop. */
+    public boolean isStopped() {
+        return mExecution != null && mExecution.isStopped();
+    }
+
+    /**
+     * Internal stop-gate helper: {@code true} after Stop is requested and BEFORE entering the
+     * {@code onStop} cleanup window (used to silently suppress post-stop dialogs and toasts
+     * without throwing extra exceptions that would skip JS {@code finally} blocks).
+     */
+    public boolean isStoppingOutsideCleanup() {
+        return mExecution != null && mExecution.shouldAbortInstructions();
+    }
+
     public void toast(final String message) {
-        final String text = message == null ? "" : message;
-        mMainHandler.post(() -> Toast.makeText(mContext, text, Toast.LENGTH_SHORT).show());
+        if (isStoppingOutsideCleanup()) return;
+        showToast(mContext, message);
     }
 
     public void log(String message) {
@@ -123,10 +164,23 @@ public class ScriptApi {
     }
 
     public void sleep(long ms) {
+        long remain = Math.max(0L, ms);
+        if (remain == 0L) {
+            if (mExecution != null && mExecution.shouldAbortInstructions()) {
+                throw new ScriptExecution.ScriptStoppedError();
+            }
+            return;
+        }
         try {
-            Thread.sleep(Math.max(0, ms));
-        } catch (InterruptedException ignored) {
+            Thread.sleep(remain);
+        } catch (InterruptedException ie) {
+            if (mExecution != null && mExecution.shouldAbortInstructions()) {
+                throw new ScriptExecution.ScriptStoppedError();
+            }
             Thread.currentThread().interrupt();
+        }
+        if (mExecution != null && mExecution.shouldAbortInstructions()) {
+            throw new ScriptExecution.ScriptStoppedError();
         }
     }
 
@@ -143,6 +197,8 @@ public class ScriptApi {
             long diff = target.getTimeInMillis() - System.currentTimeMillis();
             if (diff <= 0) diff += 24L * 60L * 60L * 1000L;
             sleep(diff);
+        } catch (ScriptExecution.ScriptStoppedError sse) {
+            throw sse;
         } catch (Throwable t) {
             log("sleepUntil error: " + t.getMessage());
         }

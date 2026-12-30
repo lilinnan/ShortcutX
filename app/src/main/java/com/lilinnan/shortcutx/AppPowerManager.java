@@ -5,15 +5,17 @@ import android.content.pm.ApplicationInfo;
 import android.provider.Settings;
 import android.text.TextUtils;
 
+import com.lilinnan.shortcutx.core.RootShell;
+
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -57,11 +59,13 @@ public final class AppPowerManager {
     private static final Map<String, ActiveLease> ACTIVE_LEASES = new ConcurrentHashMap<>();
 
     private static final class ActiveLease {
-        final String runToken;
+        final Set<String> owners = new HashSet<>();
         final JSONObject snapshot;
 
         ActiveLease(String runToken, JSONObject snapshot) {
-            this.runToken = runToken;
+            if (runToken != null && !runToken.isEmpty()) {
+                this.owners.add(runToken);
+            }
             this.snapshot = snapshot;
         }
     }
@@ -226,7 +230,13 @@ public final class AppPowerManager {
             batch.append("true");
             runSuExit(batch.toString());
 
-            ACTIVE_LEASES.put(pkg, new ActiveLease(runToken == null ? "" : runToken, snap));
+            if (existing != null) {
+                if (runToken != null && !runToken.isEmpty()) {
+                    existing.owners.add(runToken);
+                }
+            } else {
+                ACTIVE_LEASES.put(pkg, new ActiveLease(runToken, snap));
+            }
             return snap;
         }
     }
@@ -279,13 +289,16 @@ public final class AppPowerManager {
 
     public static void restoreByRunToken(Context ctx, String runToken) {
         if (runToken == null || runToken.isEmpty()) return;
-        List<String> pkgs = new ArrayList<>();
-        for (Map.Entry<String, ActiveLease> e : ACTIVE_LEASES.entrySet()) {
-            if (runToken.equals(e.getValue().runToken)) {
-                pkgs.add(e.getKey());
+        List<String> toRestore = new ArrayList<>();
+        synchronized (LOCK) {
+            for (Map.Entry<String, ActiveLease> e : ACTIVE_LEASES.entrySet()) {
+                ActiveLease lease = e.getValue();
+                if (lease.owners.remove(runToken) && lease.owners.isEmpty()) {
+                    toRestore.add(e.getKey());
+                }
             }
         }
-        for (String pkg : pkgs) {
+        for (String pkg : toRestore) {
             restoreKeepAlive(ctx, null, pkg);
         }
     }
@@ -548,44 +561,10 @@ public final class AppPowerManager {
     }
 
     private static String runSu(String command) {
-        Process process = null;
-        try {
-            process = new ProcessBuilder("su", "-c", command)
-                    .redirectErrorStream(true)
-                    .start();
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    if (sb.length() > 0) sb.append('\n');
-                    sb.append(line);
-                }
-            }
-            process.waitFor();
-            return sb.toString().trim();
-        } catch (Throwable t) {
-            return "";
-        } finally {
-            if (process != null) process.destroy();
-        }
+        return RootShell.execOutput(command);
     }
 
     private static int runSuExit(String command) {
-        Process process = null;
-        try {
-            process = new ProcessBuilder("su", "-c", command)
-                    .redirectErrorStream(true)
-                    .start();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                while (br.readLine() != null) {
-                    // drain
-                }
-            }
-            return process.waitFor();
-        } catch (Throwable t) {
-            return -1;
-        } finally {
-            if (process != null) process.destroy();
-        }
+        return RootShell.execExitCode(command);
     }
 }

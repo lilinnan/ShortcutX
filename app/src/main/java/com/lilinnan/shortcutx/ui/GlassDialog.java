@@ -661,15 +661,9 @@ public final class GlassDialog {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setGravity(gravity);
-            w.setDimAmount(0.28f);
+            w.setDimAmount(0.52f);
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             w.setWindowAnimations(0);
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                WindowManager.LayoutParams lp = w.getAttributes();
-                lp.setBlurBehindRadius(36);
-                w.setAttributes(lp);
-            }
         }
         dialog.setCanceledOnTouchOutside(true);
         return dialog;
@@ -714,6 +708,118 @@ public final class GlassDialog {
             variant = LiquidGlassButtonView.VARIANT_SECONDARY;
         }
         return LiquidViews.createButton(ctx, text, variant, light, 44f, 15f, true, onClick);
+    }
+
+    /**
+     * Structured key-value detail sheet inside a centered frosted glass modal.
+     * Each row is {@code {label, value}} or {@code {label, value, "mono"}}. Tapping a row copies its value.
+     */
+    public static Dialog showDetail(
+            Context ctx,
+            String title,
+            java.util.List<String[]> rows,
+            String primaryLabel,
+            final Runnable onPrimary
+    ) {
+        final boolean light = ThemeManager.isLight(ctx);
+        final Dialog dialog = createBaseDialog(ctx, Gravity.CENTER);
+
+        LinearLayout wrapper = new LinearLayout(ctx);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setPadding(UiKit.dp(ctx, 26), UiKit.dp(ctx, 24), UiKit.dp(ctx, 26), UiKit.dp(ctx, 24));
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(new LiquidGlassRimDrawable(ctx, light, 22));
+        UiKit.applyRoundedOutline(card, UiKit.dp(ctx, 22));
+
+        if (!TextUtils.isEmpty(title)) {
+            TextView t = new TextView(ctx);
+            t.setText(title);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextColor(ThemeManager.textPrimary(light));
+            t.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 20), UiKit.dp(ctx, 20), UiKit.dp(ctx, 10));
+            t.setMaxLines(2);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(t);
+        }
+
+        LinearLayout list = new LinearLayout(ctx);
+        list.setOrientation(LinearLayout.VERTICAL);
+        if (rows != null) {
+            for (int i = 0; i < rows.size(); i++) {
+                String[] pair = rows.get(i);
+                if (pair == null || pair.length < 2) continue;
+                if (i > 0) list.addView(insetHairline(ctx, light));
+
+                final String label = pair[0] == null ? "" : pair[0];
+                final String val = pair[1] == null ? "" : pair[1];
+                boolean mono = pair.length >= 3 && "mono".equals(pair[2]);
+
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(UiKit.dp(ctx, 20), UiKit.dp(ctx, 10), UiKit.dp(ctx, 20), UiKit.dp(ctx, 10));
+                UiKit.applyPressEffect(row, light);
+                row.setOnClickListener(v -> {
+                    if (!TextUtils.isEmpty(val)) {
+                        android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText(label, val));
+                            android.widget.Toast.makeText(ctx, "已复制「" + label + "」", android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+
+                TextView lTv = new TextView(ctx);
+                lTv.setText(label);
+                lTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                lTv.setTextColor(ThemeManager.textMuted(light));
+                row.addView(lTv);
+
+                TextView vTv = new TextView(ctx);
+                vTv.setText(val);
+                vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, mono ? 12.5f : 14f);
+                vTv.setTextColor(ThemeManager.textPrimary(light));
+                if (mono) vTv.setTypeface(Typeface.MONOSPACE);
+                vTv.setLineSpacing(UiKit.dp(ctx, 2), 1f);
+                vTv.setPadding(0, UiKit.dp(ctx, 3), 0, 0);
+                row.addView(vTv);
+
+                list.addView(row);
+            }
+        }
+
+        int maxH = (int) (ctx.getResources().getDisplayMetrics().heightPixels * 0.58f);
+        MaxHeightScrollView scroll = new MaxHeightScrollView(ctx, maxH);
+        scroll.addView(list);
+        card.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout btnRow = makePillFooter(ctx);
+        LiquidGlassButtonView closeBtn = makeGlassBtn(ctx, "关闭", false, false, light, dialog::dismiss);
+        if (!TextUtils.isEmpty(primaryLabel) && onPrimary != null) {
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            cLp.setMargins(0, 0, UiKit.dp(ctx, 10), 0);
+            btnRow.addView(closeBtn, cLp);
+            LiquidGlassButtonView primaryBtn = makeGlassBtn(ctx, primaryLabel, true, false, light, () -> {
+                onPrimary.run();
+                dialog.dismiss();
+            });
+            btnRow.addView(primaryBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        } else {
+            btnRow.addView(closeBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        card.addView(btnRow);
+        wrapper.addView(card);
+
+        dialog.setContentView(wrapper);
+        dialog.show();
+        applyFullWidth(dialog);
+        animatePopIn(card);
+        return dialog;
     }
 
     private static boolean isDestructiveLabel(String label) {

@@ -1,6 +1,7 @@
 package com.lilinnan.shortcutx.frida;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -21,21 +22,18 @@ import java.util.concurrent.ConcurrentHashMap;
  * Registry of live injected Frida endpoints keyed by {@code (pkg, processName, userId)}.
  *
  * <ul>
- *   <li>Eliminates main/child-process metadata collisions: {@code com.foo} and {@code com.foo:tools}
- *       each maintain independent {@code pid}, {@code dataDir}, {@code lastSeenMs}, and {@code tables}.</li>
- *   <li>Isolates HyperOS Dual Apps (User 0 vs User 999) by deriving {@code userId} from the target
- *       {@code dataDir} ({@code /data/user/<uid>/...}) so simultaneous instances never overwrite
- *       each other's endpoint state.</li>
- *   <li>Persists verified endpoint {@code dataDir} mappings across ShortcutX restarts.</li>
- *   <li>Non-destructive liveness verification: if {@code su} is temporarily unavailable or times out,
- *       cached in-memory liveness is preserved rather than falsely wiped.</li>
+ *   <li>Maintains independent {@code pid}, {@code dataDir}, {@code targetBinder}, {@code hostBinder},
+ *       and exported {@code tables} per {@code (pkg, processName, userId)}.</li>
+ *   <li>Uses kernel {@code IBinder.linkToDeath} for instant crash detection and immediately fails
+ *       in-flight RPCs targeting the dead endpoint.</li>
+ *   <li>Supports on-demand {@link #pokeAndAwaitTargetEndpoint} to re-establish a Binder pair in
+ *       milliseconds after ShortcutX restarts without ever keeping persistent data broadcasts.</li>
  * </ul>
  */
 public final class FridaEndpointRegistry {
 
     private static final String PREF_DIRS = "shortcutx_frida_dirs";
     private static final String KEY_DIRS_JSON = "endpoint_dirs";
-    private static final long ALIVE_WINDOW_MS = 35_000L;
     private static final long ALIVE_FILE_WINDOW_MS = 90_000L;
     private static final String TAG = "ShortcutX-FridaReg";
 
@@ -47,11 +45,11 @@ public final class FridaEndpointRegistry {
         public volatile int pid;
         public volatile String dataDir;
         public volatile String tablesJson;
-        /** A-1: target-side Binder proxy held by host; cleared by linkToDeath on process exit. */
+        /** Target-side Binder proxy held by host; cleared by linkToDeath on process exit. */
         public volatile IBinder targetBinder;
         /** Strong host-side reference to HostBinder returned to the target process. */
         public volatile IBinder hostBinder;
-        /** True once the target reported {@code hello} over any live channel. */
+        /** True once the target reported {@code hello} or completed an authenticated {@code rebind}. */
         public volatile boolean injected;
         volatile IBinder.DeathRecipient targetDeathRecipient;
 
@@ -66,8 +64,20 @@ public final class FridaEndpointRegistry {
         }
     }
 
+    /** Resolved live Binder plus the exact {@code userId} it belongs to. */
+    public static final class ResolvedEndpoint {
+        public final IBinder binder;
+        public final int userId;
+
+        ResolvedEndpoint(IBinder binder, int userId) {
+            this.binder = binder;
+            this.userId = userId;
+        }
+    }
+
     private static final Map<String, EndpointState> ENDPOINTS = new ConcurrentHashMap<>();
     private static final Object DIR_PREF_LOCK = new Object();
+    private static final Object BINDER_WAIT_LOCK = new Object();
     private static volatile boolean sDirsLoaded = false;
 
     private FridaEndpointRegistry() {
@@ -75,9 +85,7 @@ public final class FridaEndpointRegistry {
 
     /** Composite key isolating dual-app users: {@code pkg|processName|userId}. */
     private static String stateKey(String pkg, String processName, int userId) {
-        String p = pkg == null ? "" : pkg.trim();
-        String proc = FridaProtocol.normalizeProcessName(p, processName);
-        return p + "|" + proc + "|" + Math.max(0, userId);
+        return FridaProtocol.endpointKey(pkg, processName, userId);
     }
 
     /** Derives the Android user id ({@code 0}, {@code 999}, ...) from {@code /data/user/<uid>/...}. */
@@ -114,7 +122,6 @@ public final class FridaEndpointRegistry {
                     String key = keys.next();
                     String dir = obj.optString(key, "");
                     if (dir.isEmpty()) continue;
-                    // Key format: pkg|processName|userId (legacy keys: pkg|processName without userId)
                     int last = key.lastIndexOf('|');
                     int first = key.indexOf('|');
                     if (first <= 0) continue;
@@ -176,25 +183,15 @@ public final class FridaEndpointRegistry {
         persistDataDir(context, st.key(), d);
     }
 
-    /**
-     * A-1 handshake registration: stores the target's IBinder, attaches a kernel-level
-     * {@code linkToDeath} recipient, and keeps the host Binder object strongly referenced.
-     */
-    public static void registerTargetBinder(Context context, String pkg, String processName,
-                                            String dataDir, IBinder targetBinder, IBinder hostBinder) {
-        registerTargetBinder(context, pkg, processName, dataDir, targetBinder, hostBinder, -1);
-    }
-
     public static void registerTargetBinder(Context context, String pkg, String processName,
                                             String dataDir, IBinder targetBinder, IBinder hostBinder,
-                                            int explicitUserId) {
+                                            int explicitUserId, boolean alreadyInjected) {
         if (pkg == null || pkg.trim().isEmpty()) return;
         ensureDirsLoaded(context);
         String safePkg = pkg.trim();
         String safeProc = FridaProtocol.normalizeProcessName(safePkg, processName);
         String dir = (dataDir != null && dataDir.trim().startsWith("/") && !dataDir.contains(".."))
                 ? dataDir.trim() : null;
-        // Prefer the kernel-authoritative callingUid / 100000 when supplied by the provider.
         int userId = explicitUserId >= 0 ? explicitUserId : parseUserIdFromDataDir(dir);
         EndpointState st = getOrCreate(safePkg, safeProc, userId);
         if (dir != null && !dir.isEmpty()) {
@@ -211,34 +208,38 @@ public final class FridaEndpointRegistry {
             }
             st.targetBinder = targetBinder;
             st.hostBinder = hostBinder;
-            st.injected = false;
+            st.injected = alreadyInjected;
+            if (alreadyInjected) st.lastSeenMs = System.currentTimeMillis();
             st.targetDeathRecipient = null;
             if (targetBinder != null) {
-                Log.i(TAG, "bound target binder " + safePkg + " (" + safeProc + ") user=" + userId);
-            }
-            if (targetBinder != null) {
+                Log.i(TAG, "bound target binder " + safePkg + " (" + safeProc + ") user=" + userId
+                        + (alreadyInjected ? " (rebind)" : ""));
                 final IBinder bound = targetBinder;
                 final EndpointState state = st;
-                IBinder.DeathRecipient recipient = new IBinder.DeathRecipient() {
-                    @Override
-                    public void binderDied() {
-                        onTargetBinderDied(state, bound);
-                    }
-                };
+                IBinder.DeathRecipient recipient = () -> onTargetBinderDied(state, bound);
                 st.targetDeathRecipient = recipient;
                 try {
                     targetBinder.linkToDeath(recipient, 0);
                 } catch (RemoteException re) {
-                    // Already dead
                     onTargetBinderDied(state, bound);
                 } catch (Throwable t) {
                     Log.w(TAG, "linkToDeath failed: " + t.getMessage());
                 }
             }
         }
+        if (alreadyInjected) {
+            notifyBinderWaiters();
+        }
+    }
+
+    private static void notifyBinderWaiters() {
+        synchronized (BINDER_WAIT_LOCK) {
+            BINDER_WAIT_LOCK.notifyAll();
+        }
     }
 
     private static void onTargetBinderDied(EndpointState st, IBinder bound) {
+        boolean cleared = false;
         synchronized (st) {
             if (st.targetBinder != bound) return;
             st.targetBinder = null;
@@ -248,34 +249,94 @@ public final class FridaEndpointRegistry {
             st.lastSeenMs = 0L;
             st.pid = 0;
             st.tablesJson = null;
+            cleared = true;
+        }
+        if (cleared) {
+            boolean otherAlive = false;
+            for (EndpointState other : ENDPOINTS.values()) {
+                if (other == st) continue;
+                if (other.pkg.equals(st.pkg) && other.processName.equals(st.processName)
+                        && isStateAliveInMemory(other)) {
+                    otherAlive = true;
+                    break;
+                }
+            }
+            FridaRpcClient.failPendingForEndpoint(
+                    st.pkg, st.processName, otherAlive ? st.userId : -1, "Binder 连接已断开");
         }
     }
 
-    /** Returns the most recently registered live target IBinder for {@code (pkg, processName)}, or null. */
-    public static IBinder getTargetBinder(Context context, String pkg, String processName) {
+    public static IBinder getTargetBinder(Context context, String pkg, String processName, int userId) {
+        ResolvedEndpoint ep = getTargetEndpoint(context, pkg, processName, userId);
+        return ep == null ? null : ep.binder;
+    }
+
+    /** Returns the live injected TargetBinder + exact userId, or {@code null}. */
+    public static ResolvedEndpoint getTargetEndpoint(Context context, String pkg, String processName, int userId) {
         ensureDirsLoaded(context);
         if (pkg == null || pkg.trim().isEmpty()) return null;
         String safePkg = pkg.trim();
         String safeProc = FridaProtocol.normalizeProcessName(safePkg, processName);
+        if (userId >= 0) {
+            EndpointState st = ENDPOINTS.get(stateKey(safePkg, safeProc, userId));
+            return (st != null && st.targetBinder != null && st.injected)
+                    ? new ResolvedEndpoint(st.targetBinder, st.userId) : null;
+        }
         EndpointState best = null;
         for (EndpointState st : ENDPOINTS.values()) {
             if (!st.pkg.equals(safePkg) || !st.processName.equals(safeProc)) continue;
-            // R2-5: only route over Binder once the target reported hello (gadget actually loaded).
-            // Otherwise an injection failure would silently swallow oneway frames until timeout.
             if (st.targetBinder == null || !st.injected) continue;
             if (best == null || st.lastSeenMs > best.lastSeenMs) best = st;
         }
-        return best == null ? null : best.targetBinder;
-    }
-
-    public static void touchSeen(String pkg, String processName) {
-        touchSeen(pkg, processName, -1);
+        return best == null ? null : new ResolvedEndpoint(best.targetBinder, best.userId);
     }
 
     /**
-     * Records activity for {@code (pkg, processName)}. When {@code userId >= 0} the exact endpoint is
-     * touched; otherwise the most recently seen endpoint for the pair (or user 0) is touched.
+     * Sends a stateless {@link FridaProtocol#ACTION_REBIND} wake poke to {@code pkg} and waits up
+     * to {@code timeoutMs} for the target process to call {@code ContentProvider.call("rebind")}.
+     * Used after ShortcutX restarts so the very first RPC recovers the Binder channel in ~5ms.
      */
+    public static ResolvedEndpoint pokeAndAwaitTargetEndpoint(
+            Context context, String pkg, String processName, int userId, long timeoutMs) {
+        ResolvedEndpoint existing = getTargetEndpoint(context, pkg, processName, userId);
+        if (existing != null || context == null || pkg == null || pkg.trim().isEmpty()) {
+            return existing;
+        }
+        String safePkg = pkg.trim();
+        String safeProc = FridaProtocol.normalizeProcessName(safePkg, processName);
+        sendRebindPoke(context, safePkg, safeProc);
+
+        long deadline = System.currentTimeMillis() + Math.max(50L, timeoutMs);
+        synchronized (BINDER_WAIT_LOCK) {
+            while (true) {
+                ResolvedEndpoint ep = getTargetEndpoint(context, safePkg, safeProc, userId);
+                if (ep != null) return ep;
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0L) return null;
+                try {
+                    BINDER_WAIT_LOCK.wait(Math.min(100L, remain));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+        }
+    }
+
+    /** Stateless zero-payload poke asking any running injected process of {@code pkg} to rebind. */
+    public static void sendRebindPoke(Context context, String pkg, String processName) {
+        if (context == null || pkg == null || pkg.trim().isEmpty()) return;
+        try {
+            Intent poke = new Intent(FridaProtocol.ACTION_REBIND);
+            poke.setPackage(pkg.trim());
+            if (processName != null && !processName.trim().isEmpty()) {
+                poke.putExtra("process", FridaProtocol.normalizeProcessName(pkg.trim(), processName));
+            }
+            context.getApplicationContext().sendBroadcast(poke);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void touchSeen(String pkg, String processName, int userId) {
         if (pkg == null || pkg.trim().isEmpty()) return;
         if (userId >= 0) {
@@ -302,23 +363,14 @@ public final class FridaEndpointRegistry {
         return best;
     }
 
-    /**
-     * Records a {@code hello} handshake event for {@code (pkg, processName)}.
-     * Returns {@code true} if the endpoint just became alive or its exported handler table changed.
-     */
-    public static boolean recordHello(Context context, String pkg, String processName,
-                                      int pid, String dataDir, String tablesJson) {
-        return recordHello(context, pkg, processName, pid, dataDir, tablesJson, -1);
-    }
-
     public static boolean recordHello(Context context, String pkg, String processName,
                                       int pid, String dataDir, String tablesJson, int explicitUserId) {
         ensureDirsLoaded(context);
         String safePkg = pkg.trim();
         String safeProc = FridaProtocol.normalizeProcessName(safePkg, processName);
-        int userId = (dataDir != null && !dataDir.trim().isEmpty())
-                ? parseUserIdFromDataDir(dataDir)
-                : Math.max(0, explicitUserId);
+        int userId = explicitUserId >= 0
+                ? explicitUserId
+                : ((dataDir != null && !dataDir.trim().isEmpty()) ? parseUserIdFromDataDir(dataDir) : 0);
         EndpointState st = getOrCreate(safePkg, safeProc, userId);
         long now = System.currentTimeMillis();
         long prevSeen = st.lastSeenMs;
@@ -333,18 +385,25 @@ public final class FridaEndpointRegistry {
         if (tablesJson != null) {
             st.tablesJson = tablesJson;
         }
+        notifyBinderWaiters();
         boolean becameAlive = prevSeen == 0L || (now - prevSeen) > 15_000L;
         boolean tablesChanged = tablesJson != null && !tablesJson.equals(prevTables);
         return becameAlive || tablesChanged;
     }
 
     public static EndpointState getState(Context context, String pkg, String processName) {
+        return getState(context, pkg, processName, -1);
+    }
+
+    public static EndpointState getState(Context context, String pkg, String processName, int userId) {
         ensureDirsLoaded(context);
         if (pkg == null || pkg.trim().isEmpty()) return null;
+        if (userId >= 0) {
+            return ENDPOINTS.get(stateKey(pkg, processName, userId));
+        }
         return findMostRecentState(pkg, processName);
     }
 
-    /** Returns all endpoint states for {@code (pkg, processName)} across users (most recent first). */
     public static List<EndpointState> getStates(Context context, String pkg, String processName) {
         ensureDirsLoaded(context);
         List<EndpointState> out = new ArrayList<>();
@@ -358,7 +417,6 @@ public final class FridaEndpointRegistry {
         return out;
     }
 
-    /** Returns every known endpoint state belonging to {@code pkg} (main + child processes, all users). */
     public static List<EndpointState> listStatesForPackage(Context context, String pkg) {
         ensureDirsLoaded(context);
         List<EndpointState> out = new ArrayList<>();
@@ -371,10 +429,7 @@ public final class FridaEndpointRegistry {
         return out;
     }
 
-    /**
-     * Returns one alive-in-memory state per distinct process name for {@code pkg} (used to fan out
-     * hot-reload to the main process and every active child process).
-     */
+    /** Returns one alive-in-memory state per distinct {@code (processName, userId)} for {@code pkg}. */
     public static List<EndpointState> activeStatesForPackage(Context context, String pkg) {
         ensureDirsLoaded(context);
         List<EndpointState> out = new ArrayList<>();
@@ -385,14 +440,13 @@ public final class FridaEndpointRegistry {
             if (st.pkg.equals(safePkg) && isStateAliveInMemory(st)) all.add(st);
         }
         all.sort((a, b) -> Long.compare(b.lastSeenMs, a.lastSeenMs));
-        java.util.HashSet<String> seenProcs = new java.util.HashSet<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
         for (EndpointState st : all) {
-            if (seenProcs.add(st.processName)) out.add(st);
+            if (seen.add(st.processName + "|" + st.userId)) out.add(st);
         }
         return out;
     }
 
-    /** Clears liveness/tables for all endpoint states of {@code pkg} (keeps persisted dataDir). */
     public static void resetPackageState(Context context, String pkg) {
         ensureDirsLoaded(context);
         if (pkg == null || pkg.trim().isEmpty()) return;
@@ -419,31 +473,24 @@ public final class FridaEndpointRegistry {
     }
 
     public static String resolveDataDir(Context context, String pkg, String processName) {
+        return resolveDataDir(context, pkg, processName, -1);
+    }
+
+    public static String resolveDataDir(Context context, String pkg, String processName, int userId) {
         ensureDirsLoaded(context);
         String safePkg = pkg == null ? "" : pkg.trim();
         String safeProc = FridaProtocol.normalizeProcessName(safePkg, processName);
-        EndpointState st = findMostRecentState(safePkg, safeProc);
+        EndpointState st = userId >= 0
+                ? ENDPOINTS.get(stateKey(safePkg, safeProc, userId))
+                : findMostRecentState(safePkg, safeProc);
         if (st != null && st.dataDir != null && !st.dataDir.isEmpty()) {
             return st.dataDir;
         }
         return FridaProtocol.defaultPayloadDir(safePkg, safeProc);
     }
 
-    /** Resolves the root {@code files/shortcutx} directory for {@code pkg} (used for {@code .early}). */
     public static String resolveRootDataDir(Context context, String pkg) {
-        return resolveDataDir(context, pkg, pkg);
-    }
-
-    public static String inboxDir(Context context, String pkg, String processName) {
-        return FridaProtocol.inboxDirFromBase(resolveDataDir(context, pkg, processName));
-    }
-
-    public static String outboxDir(Context context, String pkg, String processName) {
-        return FridaProtocol.outboxDirFromBase(resolveDataDir(context, pkg, processName));
-    }
-
-    public static String cbInboxDir(Context context, String pkg, String processName) {
-        return FridaProtocol.cbInboxDirFromBase(resolveDataDir(context, pkg, processName));
+        return resolveDataDir(context, pkg, pkg, -1);
     }
 
     public static boolean isEndpointAlive(EndpointState st) {
@@ -452,18 +499,24 @@ public final class FridaEndpointRegistry {
 
     private static boolean isStateAliveInMemory(EndpointState st) {
         if (st == null) return false;
-        // A-1: a live target IBinder (linkToDeath not fired) plus confirmed injection means the
-        // process is alive regardless of heartbeat age — kernel notifies us instantly on death.
+        // Live target IBinder + confirmed injection (hello / rebind) is authoritative via linkToDeath.
         if (st.targetBinder != null && st.injected) return true;
-        return st.lastSeenMs > 0
-                && (System.currentTimeMillis() - st.lastSeenMs) < ALIVE_WINDOW_MS;
+        // After host restart before rebind, alive.json verification sets injected=true + lastSeenMs.
+        return st.injected && st.lastSeenMs > 0
+                && (System.currentTimeMillis() - st.lastSeenMs) < ALIVE_FILE_WINDOW_MS;
     }
 
-    /** Fast memory-only liveness check (safe on UI thread). True if any user's endpoint is alive. */
     public static boolean isAliveInMemory(String pkg, String processName) {
+        return isAliveInMemory(pkg, processName, -1);
+    }
+
+    public static boolean isAliveInMemory(String pkg, String processName, int userId) {
         if (pkg == null || pkg.trim().isEmpty()) return false;
         String safePkg = pkg.trim();
         String safeProc = FridaProtocol.normalizeProcessName(safePkg, processName);
+        if (userId >= 0) {
+            return isStateAliveInMemory(ENDPOINTS.get(stateKey(safePkg, safeProc, userId)));
+        }
         for (EndpointState st : ENDPOINTS.values()) {
             if (st.pkg.equals(safePkg) && st.processName.equals(safeProc) && isStateAliveInMemory(st)) {
                 return true;
@@ -472,7 +525,6 @@ public final class FridaEndpointRegistry {
         return false;
     }
 
-    /** Fast memory-only check for any endpoint (main or child) of {@code pkg}. */
     public static boolean isAnyAliveInMemoryForPackage(String pkg) {
         if (pkg == null || pkg.trim().isEmpty()) return false;
         String safePkg = pkg.trim();
@@ -482,17 +534,17 @@ public final class FridaEndpointRegistry {
         return false;
     }
 
-    /**
-     * Full liveness check combining {@code pidof}, in-memory activity, and {@code alive.json}.
-     * Call off UI thread. Never wipes in-memory liveness if {@code su} itself is unavailable.
-     */
     public static boolean isAliveChecked(Context context, String pkg, String processName) {
+        return isAliveChecked(context, pkg, processName, -1);
+    }
+
+    /** Full liveness check combining live Binder, {@code pidof}, and {@code alive.json}. */
+    public static boolean isAliveChecked(Context context, String pkg, String processName, int userId) {
         if (pkg == null || pkg.trim().isEmpty()) return false;
         String safePkg = pkg.trim();
         String safeProc = FridaProtocol.normalizeProcessName(safePkg, processName);
         ensureDirsLoaded(context);
-        // Recent heartbeat / hello proved liveness: no need to fork su at all.
-        if (isAliveInMemory(safePkg, safeProc)) return true;
+        if (isAliveInMemory(safePkg, safeProc, userId)) return true;
 
         FridaRootShell.PidofBatchResult pr = FridaRootShell.batchPidof(Collections.singletonList(safeProc));
         if (pr.suAvailable) {
@@ -501,7 +553,9 @@ public final class FridaEndpointRegistry {
                 clearRuntimeState(safePkg, safeProc);
                 return false;
             }
-            List<EndpointState> states = getStates(context, safePkg, safeProc);
+            List<EndpointState> states = userId >= 0
+                    ? Collections.singletonList(getOrCreate(safePkg, safeProc, userId))
+                    : getStates(context, safePkg, safeProc);
             if (states.isEmpty()) {
                 states = Collections.singletonList(getOrCreate(safePkg, safeProc, 0));
             }
@@ -511,10 +565,13 @@ public final class FridaEndpointRegistry {
                     anyAlive = true;
                 }
             }
+            if (anyAlive) {
+                // Opportunistically poke the target so Binder re-binds in the background.
+                sendRebindPoke(context, safePkg, safeProc);
+            }
             return anyAlive;
         }
-        // Root unavailable or timed out: preserve broadcast-proven liveness instead of falsely clearing
-        return isAliveInMemory(safePkg, safeProc);
+        return isAliveInMemory(safePkg, safeProc, userId);
     }
 
     private static boolean refreshStateFromProcess(Context context, String pkg, String processName,
@@ -526,7 +583,6 @@ public final class FridaEndpointRegistry {
         return checkAliveFile(context, pkg, processName, st, runningPids);
     }
 
-    /** Batched liveness check for multiple targets in a single {@code su} call. */
     public static Map<String, Boolean> batchCheckAlive(Context context, List<FridaProtocol.Target> targets) {
         Map<String, Boolean> results = new HashMap<>();
         if (targets == null || targets.isEmpty()) return results;
@@ -535,9 +591,8 @@ public final class FridaEndpointRegistry {
         List<String> procNames = new ArrayList<>(targets.size());
         for (FridaProtocol.Target t : targets) {
             if (t == null) continue;
-            // Targets proven alive by recent heartbeat need no su pidof check.
-            if (isAliveInMemory(t.pkg, t.processName)) {
-                results.put(t.endpointKey(), true);
+            if (isAliveInMemory(t.pkg, t.processName, t.userId)) {
+                results.put(t.fullEndpointKey(), true);
                 continue;
             }
             if (!procNames.contains(t.processName)) procNames.add(t.processName);
@@ -546,10 +601,10 @@ public final class FridaEndpointRegistry {
         FridaRootShell.PidofBatchResult pr = FridaRootShell.batchPidof(procNames);
         for (FridaProtocol.Target t : targets) {
             if (t == null) continue;
-            String key = t.endpointKey();
+            String key = t.fullEndpointKey();
             if (results.containsKey(key)) continue;
             if (!pr.suAvailable) {
-                results.put(key, isAliveInMemory(t.pkg, t.processName));
+                results.put(key, isAliveInMemory(t.pkg, t.processName, t.userId));
                 continue;
             }
             List<Integer> runningPids = pr.runningPids.get(t.processName);
@@ -557,7 +612,9 @@ public final class FridaEndpointRegistry {
                 clearRuntimeState(t.pkg, t.processName);
                 results.put(key, false);
             } else {
-                List<EndpointState> states = getStates(context, t.pkg, t.processName);
+                List<EndpointState> states = t.userId >= 0
+                        ? Collections.singletonList(getOrCreate(t.pkg, t.processName, t.userId))
+                        : getStates(context, t.pkg, t.processName);
                 if (states.isEmpty()) {
                     states = Collections.singletonList(getOrCreate(t.pkg, t.processName, 0));
                 }
@@ -567,6 +624,7 @@ public final class FridaEndpointRegistry {
                         anyAlive = true;
                     }
                 }
+                if (anyAlive) sendRebindPoke(context, t.pkg, t.processName);
                 results.put(key, anyAlive);
             }
         }
@@ -591,8 +649,7 @@ public final class FridaEndpointRegistry {
             String base = (st.dataDir != null && !st.dataDir.isEmpty())
                     ? st.dataDir
                     : FridaProtocol.defaultPayloadDir(pkg, processName);
-            String path = base + "/alive.json";
-            String txt = FridaRootShell.readFile(path);
+            String txt = FridaRootShell.readFile(base + "/alive.json");
             if (txt == null || txt.trim().isEmpty()) return false;
             JSONObject alive = new JSONObject(txt.trim());
             long ts = alive.optLong("ts", 0L);
@@ -603,8 +660,6 @@ public final class FridaEndpointRegistry {
             boolean ok = pidMatchesKnown && (fresh || (filePid > 0
                     && (runningPids == null || runningPids.contains(filePid))));
             if (ok) {
-                // Confirmed alive by PID + alive.json: refresh with local now (not stale file ts),
-                // otherwise the next isAliveInMemory() would immediately report offline again.
                 st.lastSeenMs = System.currentTimeMillis();
                 st.injected = true;
                 if (filePid > 0) st.pid = filePid;
@@ -617,10 +672,6 @@ public final class FridaEndpointRegistry {
         } catch (Throwable t) {
             return false;
         }
-    }
-
-    public static JSONArray handlersForOwner(Context context, String pkg, String processName, String ownerScriptId) {
-        return handlersForState(getState(context, pkg, processName), ownerScriptId);
     }
 
     public static JSONArray handlersForState(EndpointState st, String ownerScriptId) {

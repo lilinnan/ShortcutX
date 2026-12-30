@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -25,6 +26,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Credentials are read from isolated {@link AiConfigStore} (not readable via {@code api.store}).
  */
 public final class AiApi {
+
+    private static final ScheduledExecutorService TIMEOUT_SCHEDULER =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "shortcutx-ai-timeout");
+                t.setDaemon(true);
+                return t;
+            });
 
     private final ApiHost mHost;
 
@@ -106,12 +114,13 @@ public final class AiApi {
                                          int connectMs, int readMs, int totalMs) {
         AiHttpResponse out = new AiHttpResponse();
         HttpURLConnection conn = null;
-        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        ScheduledFuture<?> timeoutTask = null;
         final AtomicBoolean totalFired = new AtomicBoolean(false);
         final long t0 = System.currentTimeMillis();
         try {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
+            mHost.trackConnection(conn);
             final HttpURLConnection connRef = conn;
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(connectMs);
@@ -126,7 +135,7 @@ public final class AiApi {
                 }
             }
             conn.setDoOutput(true);
-            timer.schedule(() -> {
+            timeoutTask = TIMEOUT_SCHEDULER.schedule(() -> {
                 totalFired.set(true);
                 try { connRef.disconnect(); } catch (Throwable ignored) {}
             }, totalMs, TimeUnit.MILLISECONDS);
@@ -171,8 +180,11 @@ public final class AiApi {
             }
             mHost.log("ai.chat http error: " + out.error);
         } finally {
-            try { timer.shutdownNow(); } catch (Throwable ignored) {}
-            if (conn != null) conn.disconnect();
+            if (timeoutTask != null) timeoutTask.cancel(false);
+            if (conn != null) {
+                mHost.untrackConnection(conn);
+                conn.disconnect();
+            }
         }
         return out;
     }

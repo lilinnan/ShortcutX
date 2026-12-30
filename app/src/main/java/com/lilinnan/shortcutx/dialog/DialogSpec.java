@@ -27,7 +27,7 @@ public final class DialogSpec {
         public double widthRatio = 0;        // 0 = auto, (0..1] = screen fraction
         public int widthDp = 0;              // >0 = fixed dp width
         public double maxHeightRatio = 0.78; // screen height fraction for scrollable body
-        public float dim = 0.45f;            // backdrop alpha 0..1
+        public float dim = 0.62f;            // backdrop dark scrim alpha 0..1
         public boolean cancelOnTouchOutside = true;
         public boolean cancelOnBack = true;
         public boolean interceptClose = false;
@@ -65,7 +65,7 @@ public final class DialogSpec {
                 if (!Double.isNaN(mh) && mh > 0.15 && mh <= 1.0) w.maxHeightRatio = mh;
             }
             if (raw.has("dim")) {
-                double d = raw.optDouble("dim", 0.45);
+                double d = raw.optDouble("dim", 0.62);
                 if (!Double.isNaN(d)) w.dim = (float) Math.max(0.0, Math.min(1.0, d));
             }
             if (raw.has("cancelOnTouchOutside")) {

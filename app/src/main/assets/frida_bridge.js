@@ -1,12 +1,11 @@
-// ==== ShortcutX Bidirectional Frida Bridge (Framed Full-Duplex Unix Socket Architecture) ====
+// ==== ShortcutX Bidirectional Frida Bridge (Unified 2-Hop Architecture) ====
 // 运行在目标 App 进程内：libfrida-gadget.so (Frida 17) + frida-java-bridge 7.x（LGPL-2.0）
 // 架构要点：
-//   1. 私有外层闭包封装，不向 globalThis 暴露令牌、方法表或内部工具。
-//   2. 进程内 Java (FridaRuntime) <-> JS (Gadget) 采用全双工长度前缀 JSON Unix Domain Socket 通信：
-//      - 零 inbox / cb_inbox 磁盘 I/O，零 opendir / dirent 偏移量硬编码
-//      - 零每次 RPC 的 Java.perform sendBroadcast 开销（统一由编译期 Java 端发送广播）
-//   3. 支持按属主脚本增量热重载（replaceAll=false 时仅卸载并重载指定 owner，不干扰其他脚本）。
-//   4. 每个脚本通过冻结的专属 sx 对象交互：sx.export / sx.emit / sx.call / sx.callSync / sx.store / sx.onUnload / sx.log / sx.notify
+//   1. 本静态运行时不含任何令牌或用户代码，按 CRC 本地缓存复用；用户脚本与令牌经 s.sock 首帧 bootstrap 纯内存下发。
+//   2. 进程内 Java (frida.target) <-> JS (Gadget) 唯一通道：全双工长度前缀 JSON Unix Domain Socket (s.sock)。
+//   3. 跨进程 (Target Java <-> ShortcutX) 唯一通道：UID 鉴权的双向 Binder (+ 大载荷瞬时 PFD 管道)，
+//      无广播回退、无 inbox/outbox/cb_inbox 文件信箱、无 20s 心跳、sx.callSync 零阻塞宿主 Binder 线程。
+//   4. 每个属主脚本获得冻结的隔离 sx 命名空间：sx.export / sx.emit / sx.call / sx.callSync / sx.store / sx.onUnload / sx.log / sx.notify
 
 // 1. 注入 frida-java-bridge（全局挂载 Java，保持所有用户脚本的标准 Frida 用法）
 try {
@@ -17,19 +16,15 @@ try {
     try { console.log('[ShortcutX] frida-java-bridge load error: ' + e); } catch (ignored) {}
 }
 
-// 2. 私有闭包封装
-(function (_cfg, _initialOwners) {
+// 2. 私有闭包封装（不向 globalThis 暴露任何内部状态）
+(function (_cfg) {
     'use strict';
 
     var _PKG = _cfg.pkg;
     var _PROC = _cfg.process || _PKG;
-    var _TOKEN = _cfg.token;
     var _DIR = _cfg.dir;
-    var _OUTBOX = _cfg.outboxDir;
-    var _CB_INBOX = _cfg.cbInboxDir;
     var _STORE_DIR = _cfg.storeDir;
     var _IPC_SOCK = _cfg.ipcSocket;
-    var _INLINE_LIMIT = _cfg.inlineLimit || 180000;
     var _MAX_FRAME = _cfg.maxFrameBytes || (16 * 1024 * 1024);
 
     // -------------------------------------------------------------------------
@@ -101,7 +96,7 @@ try {
     }
 
     // -------------------------------------------------------------------------
-    // 最小化 POSIX 文件工具（仅用于 sx.store、alive.json、bridge.log 及 sx.callSync）
+    // 最小化 POSIX 文件工具（仅用于 sx.store、alive.json、bridge.log 与 s.sock 清理）
     // -------------------------------------------------------------------------
     var _posix = (function () {
         var inited = false;
@@ -186,7 +181,6 @@ try {
             writeAtomic: function (path, text) {
                 try {
                     if (!init() || !writeFn || !closeFn || !renameFn) return false;
-                    // Unique temp name prevents concurrent writers (multi-thread hooks, timers) from clobbering.
                     var tmpPath = String(path) + '.' + _newId('tmp') + '.tmp';
                     var str = String(text);
                     var p = Memory.allocUtf8String(str);
@@ -199,7 +193,11 @@ try {
                         if (unlinkFn) unlinkFn(Memory.allocUtf8String(tmpPath));
                         return false;
                     }
-                    return renameFn(Memory.allocUtf8String(tmpPath), Memory.allocUtf8String(String(path))) === 0;
+                    if (renameFn(Memory.allocUtf8String(tmpPath), Memory.allocUtf8String(String(path))) !== 0) {
+                        if (unlinkFn) unlinkFn(Memory.allocUtf8String(tmpPath));
+                        return false;
+                    }
+                    return true;
                 } catch (e) {
                     return false;
                 }
@@ -213,7 +211,6 @@ try {
                         var size = Number(lseekFn(fd, 0, 2));
                         if (size <= 0) return '';
                         if (size > _MAX_FRAME) {
-                            // Distinguish "empty file" from "too large" failure: return null (not '').
                             try { this.log('[err] readFile too large (' + size + ' > ' + _MAX_FRAME + '): ' + path); } catch (eLog) {}
                             return null;
                         }
@@ -233,22 +230,6 @@ try {
                 } catch (e) {
                     return null;
                 }
-            },
-            readAndUnlink: function (path) {
-                var txt = this.readFile(path);
-                if (txt !== null) this.unlink(path);
-                return txt;
-            },
-            sleepMs: function (ms) {
-                var sec = Math.max(1, ms | 0) / 1000.0;
-                try {
-                    if (typeof Thread !== 'undefined' && typeof Thread.sleep === 'function') {
-                        Thread.sleep(sec);
-                        return;
-                    }
-                } catch (e) {}
-                var end = Date.now() + Math.max(1, ms | 0);
-                while (Date.now() < end) {}
             }
         };
     })();
@@ -259,16 +240,16 @@ try {
     var _cbPending = Object.create(null);
     var _idSeq = 0;
     var _inExportDepth = 0;
+    var _bootstrapped = false;
 
     // -------------------------------------------------------------------------
-    // 全双工长度前缀 JSON Unix Domain Socket 通道（JS <-> FridaRuntime Java）
+    // 全双工长度前缀 JSON Unix Domain Socket 通道（JS <-> FridaSocketBridge）
     // -------------------------------------------------------------------------
     var _activeConn = null;
     var _txQueue = [];
     var _txFlushing = false;
     var _listener = null;
     var _socketReady = false;
-    // A-1: set by Java via {type:'transport', binder:true} when the host IBinder is active.
     var _binderTransport = false;
 
     function _newId(prefix) {
@@ -311,20 +292,19 @@ try {
         try {
             var o = JSON.parse(json);
             if (o && o.type === 'log') return true;
-            if (o && o.type === 'event'
-                && (o.eventType === 'log' || o.eventType === 'heartbeat')) return true;
+            if (o && o.type === 'event' && o.eventType === 'log') return true;
         } catch (e) {}
         return false;
     }
 
     function _enqueueTx(json) {
         if (_txQueue.length >= 256) {
-            // Prefer dropping low-value log/heartbeat frames; otherwise fall back to oldest.
+            var start = (_txFlushing && _txQueue.length > 1) ? 1 : 0;
             var dropIdx = -1;
-            for (var i = 0; i < _txQueue.length; i++) {
+            for (var i = start; i < _txQueue.length; i++) {
                 if (_isDroppableTx(_txQueue[i])) { dropIdx = i; break; }
             }
-            if (dropIdx < 0) dropIdx = 0;
+            if (dropIdx < 0) dropIdx = start;
             _txQueue.splice(dropIdx, 1);
         }
         _txQueue.push(json);
@@ -334,7 +314,6 @@ try {
         if (_txFlushing || !_activeConn || _txQueue.length === 0) return;
         _txFlushing = true;
         var conn = _activeConn;
-        // Peek head; only remove after the write completes so an in-flight frame survives reconnect.
         var payload = _txQueue[0];
         var buf = _buildFrameBuffer(payload);
         _writeBuffer(conn.output, buf).then(function () {
@@ -349,7 +328,6 @@ try {
         }).catch(function () {
             if (_activeConn !== conn) return;
             _txFlushing = false;
-            // Keep payload at queue head; it will be resent when the socket reconnects.
             try { conn.close(); } catch (e) {}
             _activeConn = null;
         });
@@ -434,12 +412,12 @@ try {
                         _activeConn = conn;
                         _txFlushing = false;
                         _startReadLoop(conn);
-                        // Re-send hello whenever Java bridge connects / reconnects
-                        _sendHello();
+                        if (_bootstrapped) {
+                            _sendHello();
+                        }
                         _flushTx();
                         acceptNext();
                     }).catch(function () {
-                        // Reset state and automatically re-arm server instead of getting stuck
                         _socketReady = false;
                         if (_listener === listener) {
                             _listener = null;
@@ -497,10 +475,8 @@ try {
         return n;
     }
 
-    function _writeAliveNative() {
-        // With a live host IBinder (linkToDeath), alive.json is no longer needed as a liveness
-        // fallback; skip the periodic flash write entirely.
-        if (_binderTransport) return;
+    function _writeAliveNative(force) {
+        if (_binderTransport && !force) return;
         var payload = JSON.stringify({
             ts: Date.now(),
             pid: _pid,
@@ -520,7 +496,7 @@ try {
         }
         _syncTablesTimer = setTimeout(function () {
             _syncTablesTimer = null;
-            try { _writeAliveNative(); } catch (e) {}
+            try { _writeAliveNative(true); } catch (e) {}
             if (_activeConn) _sendHello();
         }, 300);
     }
@@ -537,7 +513,7 @@ try {
         if (ok && !_helloLogged) {
             _helloLogged = true;
             _log('', 'bridge ready for ' + _PKG + ' (proc=' + _PROC
-                + ', handlers=' + _countAllHandlers() + ', ipc=framed-unix-socket)');
+                + ', handlers=' + _countAllHandlers() + ', ipc=binder+unix-socket)');
         }
     }
 
@@ -631,51 +607,10 @@ try {
         return p;
     }
 
-    /**
-     * Synchronous reverse RPC for legacy Java Hook call sites.
-     * Sends the broadcast synchronously on the calling thread (so it does not depend on Frida's
-     * async microtask queue) and waits for FridaRuntime to drop the reply into cb_inbox.
-     */
-    function _sendSyncCallbackBroadcast(owner, ownerToken, action, argsJson, callId, timeoutMs) {
-        var ok = false;
-        Java.perform(function () {
-            var AT = Java.use('android.app.ActivityThread');
-            var app = AT.currentApplication();
-            if (app === null) return;
-            var ctx = app.getApplicationContext();
-            if (ctx === null) return;
-            var Intent = Java.use('android.content.Intent');
-            var i = Intent.$new('com.lilinnan.shortcutx.action.FRIDA_CALLBACK');
-            i.setPackage(_cfg.shortcutxPkg);
-            i.addFlags(32); // FLAG_INCLUDE_STOPPED_PACKAGES
-            var putStr = i.putExtra.overload('java.lang.String', 'java.lang.String');
-            putStr.call(i, 'pkg', _PKG);
-            putStr.call(i, 'process', _PROC);
-            putStr.call(i, 'token', _TOKEN);
-            putStr.call(i, 'owner', String(owner));
-            putStr.call(i, 'ownerToken', String(ownerToken));
-            putStr.call(i, 'mode', 'call');
-            putStr.call(i, 'action', String(action));
-            putStr.call(i, 'callId', String(callId));
-            i.putExtra.overload('java.lang.String', 'boolean').call(i, 'sync', true);
-            i.putExtra.overload('java.lang.String', 'int').call(i, 'timeoutMs', timeoutMs | 0);
-            if (argsJson.length > _INLINE_LIMIT) {
-                var fileName = 'cb_' + callId + '.json';
-                _posix.writeAtomic(_OUTBOX + '/' + fileName, argsJson);
-                putStr.call(i, 'payloadFile', fileName);
-            } else {
-                putStr.call(i, 'args', argsJson);
-            }
-            ctx.sendBroadcast(i);
-            ok = true;
-        });
-        return ok;
-    }
-
-    var _runtimeClass = undefined; // undefined = unresolved, null = not found
+    var _runtimeClass = undefined;
     function _resolveRuntimeClass() {
         if (_runtimeClass !== undefined) return _runtimeClass;
-        var name = 'com.lilinnan.shortcutx.frida.FridaRuntime';
+        var name = 'com.lilinnan.shortcutx.frida.target.FridaRuntime';
         try {
             _runtimeClass = Java.use(name);
             return _runtimeClass;
@@ -725,47 +660,26 @@ try {
         var argsJson;
         try { argsJson = JSON.stringify(_normalizeArgs(args)); } catch (e) { argsJson = '[]'; }
 
-        // A-1: direct synchronous Binder transaction to ShortcutX (no broadcast, no cb_inbox polling).
+        var binderResp = null;
         try {
-            var binderResp = null;
             Java.perform(function () {
                 var RT = _resolveRuntimeClass();
                 if (RT === null) return;
-                try {
-                    var out = RT.callHostSync(
-                        String(owner), String(ownerToken), act, argsJson, callId, to | 0);
-                    if (out !== null && out !== undefined) binderResp = String(out);
-                } catch (eCall) {
-                    _log(owner, 'sx.callSync binder error: ' + eCall);
-                }
+                var out = RT.callHostSync(
+                    String(owner), String(ownerToken), act, argsJson, callId, to | 0);
+                if (out !== null && out !== undefined) binderResp = String(out);
             });
-            if (binderResp !== null) {
-                try { return JSON.parse(binderResp); }
-                catch (eParseBinder) {
-                    return { id: callId, ok: false, error: '解析 ShortcutX 返回值失败: ' + eParseBinder };
-                }
-            }
-        } catch (eBinder) {}
-
-        // Fallback for cross-user / no-Binder endpoints: legacy broadcast + cb_inbox file polling.
+        } catch (eCall) {
+            return { id: callId, ok: false, error: 'sx.callSync 调用失败: ' + eCall };
+        }
+        if (binderResp === null) {
+            return { id: callId, ok: false, error: '无法定位 FridaRuntime 桥接类，同步回调不可用' };
+        }
         try {
-            if (!_sendSyncCallbackBroadcast(owner, ownerToken, act, argsJson, callId, to)) {
-                return { id: callId, ok: false, error: '发送同步反向回调失败（Application 尚未就绪）' };
-            }
-        } catch (e) {
-            return { id: callId, ok: false, error: String(e && e.message ? e.message : e) };
+            return JSON.parse(binderResp);
+        } catch (eParse) {
+            return { id: callId, ok: false, error: '解析 ShortcutX 返回值失败: ' + eParse };
         }
-        var replyPath = _CB_INBOX + '/reply_' + callId + '.json';
-        var deadline = Date.now() + to;
-        while (Date.now() < deadline) {
-            var raw = _posix.readAndUnlink(replyPath);
-            if (raw !== null && raw.length > 0) {
-                try { return JSON.parse(raw); }
-                catch (eParse) { return { id: callId, ok: false, error: '解析 ShortcutX 返回值失败: ' + eParse }; }
-            }
-            _posix.sleepMs(10);
-        }
-        return { id: callId, ok: false, error: '等待 ShortcutX 同步回调超时 (' + to + 'ms)' };
     }
 
     // -------------------------------------------------------------------------
@@ -907,7 +821,6 @@ try {
         }
         if (typeof entry.code !== 'string') return { ok: false, owner: ownerId, error: 'invalid code' };
         var ownerToken = String(entry.ownerToken || '');
-        // 1) Syntax pre-compile first: on syntax error leave the previous script state untouched.
         var fn;
         try {
             fn = new Function('sx', entry.code);
@@ -916,10 +829,7 @@ try {
             _log(ownerId, 'frida ext syntax error: ' + syntaxMsg);
             return { ok: false, owner: ownerId, error: syntaxMsg };
         }
-        // 2) Tear down v1 BEFORE installing v2: sx.onUnload typically reverts Java hooks
-        // (implementation = null / Interceptor.revert), which would otherwise rip out v2's hooks.
         _runUnloadHooks(ownerId);
-        // 3) Execute v2 into a staging table; commit only if top-level execution succeeds.
         var stagingTables = Object.create(null);
         var stagingHooks = [];
         _tables[ownerId] = stagingTables;
@@ -931,7 +841,6 @@ try {
                 try { stagingHooks[i](); }
                 catch (eUnload) { _log(ownerId, 'staging onUnload error: ' + eUnload); }
             }
-            // v1 is already torn down and v2 failed midway: leave a clean unregistered state.
             _tables[ownerId] = Object.create(null);
             _unloadHooks[ownerId] = [];
             var errMsg = String(e && e.stack ? (e + '\n' + e.stack) : e);
@@ -958,9 +867,20 @@ try {
         for (var k = 0; k < list.length; k++) {
             results.push(_loadOwnerEntry(list[k]));
         }
-        _writeAliveNative();
+        _writeAliveNative(true);
         _sendHello();
-        return { reloaded: results.length, replaceAll: !!replaceAll, results: results };
+        var allOk = true;
+        var errs = [];
+        for (var r = 0; r < results.length; r++) {
+            if (!results[r] || results[r].ok === false) {
+                allOk = false;
+                errs.push((results[r] && results[r].owner ? results[r].owner + ': ' : '') +
+                    String((results[r] && results[r].error) || '加载失败'));
+            }
+        }
+        var out = { ok: allOk, reloaded: results.length, replaceAll: !!replaceAll, results: results };
+        if (!allOk) out.error = errs.join('; ');
+        return out;
     }
 
     // -------------------------------------------------------------------------
@@ -976,7 +896,19 @@ try {
             if (!payload || typeof payload !== 'object') {
                 throw new Error('__reload 缺少脚本包参数');
             }
-            return _reloadOwners(payload.owners, !!payload.replaceAll);
+            var owner = String(_owner || '');
+            var entries = Array.isArray(payload.owners) ? payload.owners : [];
+            var replaceAll = !!payload.replaceAll;
+            if (owner !== '__system') {
+                var own = [];
+                for (var i = 0; i < entries.length; i++) {
+                    var e = entries[i];
+                    if (e && String(e.owner || '') === owner && owner.length > 0) own.push(e);
+                }
+                entries = own;
+                replaceAll = false;
+            }
+            return _reloadOwners(entries, replaceAll);
         }
     };
 
@@ -1035,8 +967,6 @@ try {
                 });
                 return;
             }
-            // __reload also acknowledges before executing: it runs user onUnload() + new top-level code
-            // which can exceed the host's 450ms fast-ack window and wrongly trigger Root fallback.
             if (!isBuiltin || name === '__reload') {
                 _sendFrame({ type: 'ack', id: id });
             }
@@ -1048,13 +978,30 @@ try {
                 } finally {
                     _inExportDepth--;
                 }
+                function sendResult(val) {
+                    if (isBuiltin && name === '__reload' && val && val.ok === false) {
+                        var failResp = {
+                            id: id,
+                            ok: false,
+                            error: String(val.error || '热重载失败'),
+                            result: val
+                        };
+                        try {
+                            _sendFrame({ type: 'reply', id: id, resp: JSON.stringify(failResp) });
+                        } catch (eSer) {
+                            _sendFrame({ type: 'reply', id: id, resp: encodeErr(id, val.error || '热重载失败') });
+                        }
+                        return;
+                    }
+                    _sendFrame({ type: 'reply', id: id, resp: encodeOk(id, val) });
+                }
                 if (result && typeof result.then === 'function') {
                     result.then(
-                        function (val) { _sendFrame({ type: 'reply', id: id, resp: encodeOk(id, val) }); },
+                        function (val) { sendResult(val); },
                         function (err) { _sendFrame({ type: 'reply', id: id, resp: encodeErr(id, err) }); }
                     );
                 } else {
-                    _sendFrame({ type: 'reply', id: id, resp: encodeOk(id, result) });
+                    sendResult(result);
                 }
             } catch (e) {
                 _sendFrame({ type: 'reply', id: id, resp: encodeErr(id, e) });
@@ -1064,8 +1011,24 @@ try {
 
     function _handleHostFrame(msg) {
         if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'transport') {
+        if (msg.type === 'bootstrap') {
+            if (_bootstrapped) {
+                _sendHello();
+                return;
+            }
+            _bootstrapped = true;
+            var list = Array.isArray(msg.owners) ? msg.owners : [];
+            for (var idx = 0; idx < list.length; idx++) {
+                _loadOwnerEntry(list[idx]);
+            }
+            try { _writeAliveNative(true); } catch (eAlive) {}
+            _sendHello();
+        } else if (msg.type === 'transport') {
+            var wasBinder = _binderTransport;
             _binderTransport = !!msg.binder;
+            if (wasBinder && !_binderTransport) {
+                try { _writeAliveNative(true); } catch (eDown) {}
+            }
         } else if (msg.type === 'cmd') {
             _processCmd(msg.id, msg.method, msg.argsJson, msg.owner);
         } else if (msg.type === 'cb_reply') {
@@ -1082,32 +1045,12 @@ try {
     }
 
     // -------------------------------------------------------------------------
-    // 启动全双工 Socket 服务并加载初始属主脚本
+    // 启动全双工 Socket 服务，等待 Java 侧通过首帧 bootstrap 注入内存属主脚本
     // -------------------------------------------------------------------------
     _startUnixSocketServer();
 
-    if (Array.isArray(_initialOwners)) {
-        for (var idx = 0; idx < _initialOwners.length; idx++) {
-            _loadOwnerEntry(_initialOwners[idx]);
-        }
-    }
-
-    setTimeout(function () {
-        try { _writeAliveNative(); } catch (e) {}
-        if (_activeConn) _sendHello();
-    }, 30);
-
-    // 20s 心跳：经 Unix Socket 通知 Java -> 宿主刷新 lastSeenMs（远小于 35s 存活窗口），
-    // 避免目标 App 空闲 35 秒后被误判离线。
+    // 仅在宿主断开（_binderTransport === false）时 60s 低频刷新 alive.json 兜底
     setInterval(function () {
-        // Binder transport uses kernel linkToDeath for liveness; no heartbeat wakeups needed.
-        if (_activeConn && !_binderTransport) {
-            _sendFrame({ type: 'event', eventType: 'heartbeat', data: '' });
-        }
-    }, 20000);
-
-    // 低频 60s 刷新 alive.json（仅作宿主重启后通过 su 重建元数据的兜底，极大降低闪存写放大）
-    setInterval(function () {
-        try { _writeAliveNative(); } catch (e) {}
+        try { _writeAliveNative(false); } catch (e) {}
     }, 60000);
-})(/*__SX_CONFIG__*/, /*__SX_OWNER_BUNDLE__*/);
+})(/*__SX_CONFIG__*/);

@@ -63,6 +63,10 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static final String TARGET_METHOD = "triggerFunction";
     private static final String LOCK_SYS_PREFIX = TriggerRuleStore.LOCKSCREEN_SYS_DEFAULT_PREFIX;
     private static final String RULE_KEY_PREFIX = TriggerRuleStore.RULE_KEY_PREFIX;
+    private static final String FRIDA_VISIBLE_PKGS_KEY =
+            com.lilinnan.shortcutx.frida.FridaProtocol.SETTING_FRIDA_VISIBLE_PKGS;
+    private static final String FRIDA_PROVIDER_CLASS =
+            "com.lilinnan.shortcutx.frida.FridaScriptProvider";
 
     private static final Uri DISPATCH_URI = Uri.parse("content://com.lilinnan.shortcutx.provider");
     private static final String METHOD_RUN_SCRIPT = "run_script";
@@ -92,6 +96,10 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile ExecutorService sDispatchExecutor;
     private static volatile boolean sObserverRegistered = false;
     private static final ConcurrentHashMap<String, RuleSnapshot> sRuleCache = new ConcurrentHashMap<>();
+    /** Configured Frida target packages allowed to query ShortcutX FridaScriptProvider. */
+    private static volatile Set<String> sFridaVisiblePkgs = java.util.Collections.emptySet();
+    private static final Set<String> sLoggedVisibleCallers =
+            java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     // Cached foreground state updated directly on BaseMiuiPhoneWindowManager focus changes
     private static volatile String sLastFocusedPkg = "";
@@ -183,7 +191,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     @Override
     public void initZygote(StartupParam startupParam) {
         if (startupParam != null && startupParam.modulePath != null && !startupParam.modulePath.isEmpty()) {
-            com.lilinnan.shortcutx.frida.FridaRuntime.setModulePath(startupParam.modulePath);
+            com.lilinnan.shortcutx.frida.target.FridaRuntime.setModulePath(startupParam.modulePath);
         }
     }
 
@@ -191,7 +199,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PACKAGE.equals(lpparam.packageName)) {
             try {
-                com.lilinnan.shortcutx.frida.FridaRuntime.onPackageLoaded(lpparam);
+                com.lilinnan.shortcutx.frida.target.FridaRuntime.onPackageLoaded(lpparam);
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "FridaRuntime error: " + t);
             }
@@ -201,6 +209,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         ClassLoader cl = lpparam.classLoader;
         hookFocusedWindowTracker(cl);
         hookWakePathChecker(cl);
+        hookAppsFilter(cl);
         hookTriggerFunction(cl);
         hookPowerKeyRule(cl);
         hookVolumeDownKeyRule(cl);
@@ -876,6 +885,10 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                         if (uri == null) return;
                         String key = uri.getLastPathSegment();
                         if (TextUtils.isEmpty(key)) return;
+                        if (FRIDA_VISIBLE_PKGS_KEY.equals(key)) {
+                            reloadFridaVisiblePkgs(resolver);
+                            return;
+                        }
                         String action = null;
                         if (key.startsWith(RULE_KEY_PREFIX)) {
                             action = key.substring(RULE_KEY_PREFIX.length());
@@ -902,6 +915,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     }
                 };
                 resolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer);
+                reloadFridaVisiblePkgs(resolver);
                 sObserverRegistered = true;
                 XposedBridge.log(TAG + "Registered live Settings.System rule observer");
             } catch (Throwable t) {
@@ -1067,13 +1081,157 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                 String action = param.args[0] instanceof String ? (String) param.args[0] : "";
                 String className = param.args[1] instanceof String ? (String) param.args[1] : "";
                 if (action.startsWith("com.lilinnan.shortcutx.action.FRIDA_")
-                        || "com.lilinnan.shortcutx.FridaScriptReceiver".equals(className)
                         || "com.lilinnan.shortcutx.ScriptDispatchProvider".equals(className)
                         || "com.lilinnan.shortcutx.frida.FridaScriptProvider".equals(className)) {
                     param.setResult(Boolean.TRUE);
                 }
             }
         });
+    }
+
+    // =========================================================================
+    // Android 15+ Visibility Grant (Strictly FridaScriptProvider for Configured Targets)
+    // =========================================================================
+
+    private void hookAppsFilter(ClassLoader cl) {
+        // Load persisted Frida target package allowlist right after systemReady (before user apps start).
+        Class<?> amsCls = XposedHelpers.findClassIfExists("com.android.server.am.ActivityManagerService", cl);
+        if (amsCls != null) {
+            tryHookAll(amsCls, "systemReady", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Context ctx = getContextField(param.thisObject);
+                    if (ctx != null) {
+                        ensureObserverRegistered(ctx);
+                    }
+                }
+            });
+        }
+
+        // Hook ComputerEngine#shouldFilterApplication directly (Android 15+):
+        // 1) Scopes visibility strictly to FridaScriptProvider (ShortcutX stays hidden from getInstalledPackages).
+        // 2) Runs above AppsFilterBase#shouldFilterApplication, avoiding ArtMethod hook conflicts with
+        //    third-party Zygisk modules (e.g. HMA-OSS vmtools hooking AppsFilterImpl#shouldFilterApplication).
+        Class<?> computerCls = XposedHelpers.findClassIfExists("com.android.server.pm.ComputerEngine", cl);
+        if (computerCls == null) return;
+
+        boolean hooked = tryHookAll(computerCls, "shouldFilterApplication", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                Set<String> allowed = sFridaVisiblePkgs;
+                if (allowed.isEmpty()) return;
+                if (param.args == null || param.args.length < 3
+                        || !(param.args[1] instanceof Integer)
+                        || !(param.args[2] instanceof ComponentName)) {
+                    return;
+                }
+                ComponentName comp = (ComponentName) param.args[2];
+                if (!com.lilinnan.shortcutx.frida.FridaProtocol.SHORTCUTX_PACKAGE.equals(comp.getPackageName())
+                        || !FRIDA_PROVIDER_CLASS.equals(comp.getClassName())) {
+                    return;
+                }
+                int callingUid = (Integer) param.args[1];
+                String matchedCaller = findAllowedFridaCallerByUid(param.thisObject, callingUid, allowed);
+                if (matchedCaller != null) {
+                    param.setResult(Boolean.FALSE);
+                    if (sLoggedVisibleCallers.add(matchedCaller)) {
+                        XposedBridge.log(TAG + "Frida provider visibility granted: " + matchedCaller);
+                    }
+                }
+            }
+        });
+        if (hooked) {
+            XposedBridge.log(TAG + "Hooked ComputerEngine#shouldFilterApplication for Frida targets");
+        }
+    }
+
+    private void reloadFridaVisiblePkgs(ContentResolver resolver) {
+        if (resolver == null) return;
+        try {
+            String raw = Settings.System.getString(resolver, FRIDA_VISIBLE_PKGS_KEY);
+            if (TextUtils.isEmpty(raw)) {
+                sFridaVisiblePkgs = java.util.Collections.emptySet();
+                sLoggedVisibleCallers.clear();
+                return;
+            }
+            Set<String> next = new HashSet<>();
+            for (String part : raw.split(",")) {
+                String p = part.trim();
+                if (!p.isEmpty()) next.add(p);
+            }
+            sFridaVisiblePkgs = next.isEmpty()
+                    ? java.util.Collections.emptySet()
+                    : java.util.Collections.unmodifiableSet(next);
+            sLoggedVisibleCallers.clear();
+            XposedBridge.log(TAG + "Frida AppsFilter allowlist synced (" + sFridaVisiblePkgs.size() + " pkgs)");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "reloadFridaVisiblePkgs failed: " + t);
+        }
+    }
+
+    private static String extractPackageName(Object pkgState) {
+        if (pkgState == null) return null;
+        try {
+            Object p = XposedHelpers.callMethod(pkgState, "getPackageName");
+            return p instanceof String ? (String) p : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String findAllowedFridaCallerByUid(Object computer, int callingUid, Set<String> allowed) {
+        if (computer == null || callingUid < 0) return null;
+        int appId = callingUid % 100000;
+        if (appId < android.os.Process.FIRST_APPLICATION_UID) return null;
+        try {
+            Object settings = XposedHelpers.getObjectField(computer, "mSettings");
+            if (settings != null) {
+                Object callingSetting = XposedHelpers.callMethod(settings, "getSettingBase", appId);
+                String matched = findAllowedFridaCaller(callingSetting, allowed);
+                if (matched != null) return matched;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object res = XposedHelpers.callMethod(
+                    computer, "getPackagesForUidInternal", callingUid, android.os.Process.SYSTEM_UID);
+            if (res instanceof String[]) {
+                for (String p : (String[]) res) {
+                    if (p != null && allowed.contains(p)) return p;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String findAllowedFridaCaller(Object callingSetting, Set<String> allowed) {
+        if (callingSetting == null) return null;
+        String directPkg = extractPackageName(callingSetting);
+        if (directPkg != null) {
+            return allowed.contains(directPkg) ? directPkg : null;
+        }
+        // SharedUserSetting: check all packages sharing this UID.
+        try {
+            Object states = XposedHelpers.callMethod(callingSetting, "getPackageStates");
+            if (states instanceof Iterable) {
+                for (Object st : (Iterable<?>) states) {
+                    String p = extractPackageName(st);
+                    if (p != null && allowed.contains(p)) return p;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object pkgs = XposedHelpers.getObjectField(callingSetting, "packages");
+            if (pkgs instanceof Map) {
+                for (Object k : ((Map<?, ?>) pkgs).keySet()) {
+                    if (k instanceof String && allowed.contains(k)) return (String) k;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     // =========================================================================

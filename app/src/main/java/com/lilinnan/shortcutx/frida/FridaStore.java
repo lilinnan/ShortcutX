@@ -61,18 +61,17 @@ public final class FridaStore {
 
     private static final Object LOCK = new Object();
     private static final SecureRandom RNG = new SecureRandom();
-    private static String sJavaBridgeCache;
-    private static String sBridgeTemplateCache;
     private static JSONObject sBridgeTokensCache;
 
-    public static final class BuiltPayload {
-        public final String fullScript;
+    /** Dynamic handshake payload transferred in memory (no static runtime JS bundled). */
+    public static final class HandshakePayload {
+        public final String ownersJson;
         public final boolean early;
         public final List<String> declaredProcesses;
         public final int ownerCount;
 
-        BuiltPayload(String fullScript, boolean early, List<String> declaredProcesses, int ownerCount) {
-            this.fullScript = fullScript;
+        HandshakePayload(String ownersJson, boolean early, List<String> declaredProcesses, int ownerCount) {
+            this.ownersJson = ownersJson;
             this.early = early;
             this.declaredProcesses = declaredProcesses;
             this.ownerCount = ownerCount;
@@ -205,22 +204,45 @@ public final class FridaStore {
         return dir == null ? null : new File(dir, INTERNAL_FILE_NAME);
     }
 
+    /** R3-12: in-memory cache of per-script owner token maps (invalidated on delete/remove). */
+    private static final Map<String, Map<String, String>> sOwnerTokensCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void invalidateOwnerTokenCache(String scriptId) {
+        if (scriptId == null) return;
+        String sid = scriptId.trim();
+        if (sid.isEmpty()) return;
+        synchronized (LOCK) {
+            sOwnerTokensCache.remove(sid);
+        }
+    }
+
+    private static Map<String, String> ownerTokensLocked(Context context, String scriptId) {
+        String sid = scriptId.trim();
+        Map<String, String> cached = sOwnerTokensCache.get(sid);
+        if (cached != null) return cached;
+        Map<String, String> loaded = readTokensXmlLocked(getOwnerInternalFile(context, sid));
+        sOwnerTokensCache.put(sid, loaded);
+        return loaded;
+    }
+
     public static String getOwnerToken(Context context, String scriptId, String pkg) {
         if (scriptId == null || scriptId.trim().isEmpty() || pkg == null || pkg.trim().isEmpty()) {
             return null;
         }
         synchronized (LOCK) {
-            Map<String, String> map = readTokensXmlLocked(getOwnerInternalFile(context, scriptId));
+            Map<String, String> map = ownerTokensLocked(context, scriptId);
             String t = map.get(KEY_TOKEN_PREFIX + pkg.trim());
             return (t == null || t.isEmpty()) ? null : t;
         }
     }
 
     private static String ensureOwnerToken(Context context, String scriptId, String pkg) {
+        String sid = scriptId.trim();
         String key = KEY_TOKEN_PREFIX + pkg.trim();
         synchronized (LOCK) {
-            File f = getOwnerInternalFile(context, scriptId);
-            Map<String, String> map = readTokensXmlLocked(f);
+            File f = getOwnerInternalFile(context, sid);
+            Map<String, String> map = ownerTokensLocked(context, sid);
             String existing = map.get(key);
             if (existing != null && !existing.isEmpty()) return existing;
             String tok = newToken();
@@ -231,14 +253,16 @@ public final class FridaStore {
     }
 
     private static void removeOwnerToken(Context context, String scriptId, String pkg) {
-        if (pkg == null || pkg.trim().isEmpty()) return;
+        if (scriptId == null || scriptId.trim().isEmpty() || pkg == null || pkg.trim().isEmpty()) return;
+        String sid = scriptId.trim();
         synchronized (LOCK) {
-            File f = getOwnerInternalFile(context, scriptId);
-            Map<String, String> map = readTokensXmlLocked(f);
+            File f = getOwnerInternalFile(context, sid);
+            Map<String, String> map = ownerTokensLocked(context, sid);
             if (map.remove(KEY_TOKEN_PREFIX + pkg.trim()) != null) {
                 if (map.isEmpty()) {
                     if (f != null && f.exists()) //noinspection ResultOfMethodCallIgnored
                         f.delete();
+                    sOwnerTokensCache.remove(sid);
                 } else {
                     writeTokensXmlLocked(f, map);
                 }
@@ -649,15 +673,14 @@ public final class FridaStore {
     }
 
     /**
-     * Builds the complete bidirectional payload for {@code pkg} and {@code processName} using the
-     * target App's real {@code baseDir} and validated {@code ipcSocketPath}.
+     * Builds the dynamic in-memory handshake payload ({@code ownersJson}, {@code early},
+     * {@code declaredProcesses}) for {@code pkg} and {@code processName}. The static bridge runtime
+     * ({@code frida_java_bridge.js} + {@code frida_bridge.js}) is cached locally on the target side.
      */
-    public static BuiltPayload buildPayload(
+    public static HandshakePayload buildHandshakePayload(
             Context context,
             String pkg,
-            String processName,
-            String baseDir,
-            String ipcSocketPath
+            String processName
     ) {
         if (pkg == null || pkg.trim().isEmpty()) return null;
         String trimmedPkg = pkg.trim();
@@ -668,20 +691,10 @@ public final class FridaStore {
             return null;
         }
         if (owners.length() == 0) {
-            return new BuiltPayload(null, false, new ArrayList<>(allProcs), 0);
+            return new HandshakePayload(null, earlyFlag[0], new ArrayList<>(allProcs), 0);
         }
-        String bridgeToken = ensureBridgeToken(context, trimmedPkg);
-        String fullScript = FridaScriptBuilder.build(
-                trimmedPkg,
-                processName,
-                baseDir,
-                ipcSocketPath,
-                bridgeToken,
-                loadBridgeTemplate(context),
-                loadJavaBridge(context),
-                owners
-        );
-        return new BuiltPayload(fullScript, earlyFlag[0], new ArrayList<>(allProcs), owners.length());
+        ensureBridgeToken(context, trimmedPkg);
+        return new HandshakePayload(owners.toString(), earlyFlag[0], new ArrayList<>(allProcs), owners.length());
     }
 
     /**
@@ -759,42 +772,6 @@ public final class FridaStore {
         } catch (Throwable t) {
             Log.e(TAG, "readFileUtf8 failed: " + file, t);
             return null;
-        }
-    }
-
-    /** Reads the bidirectional bridge template from {@code assets/frida_bridge.js} (cached). */
-    public static String loadBridgeTemplate(Context context) {
-        synchronized (LOCK) {
-            if (sBridgeTemplateCache != null) return sBridgeTemplateCache;
-            sBridgeTemplateCache = readAssetUtf8(context, FridaProtocol.ASSET_BRIDGE_TEMPLATE,
-                    "// frida_bridge.js asset missing\n");
-            return sBridgeTemplateCache;
-        }
-    }
-
-    /** Reads the compiled frida-java-bridge bundle bundled as an asset (cached). */
-    public static String loadJavaBridge(Context context) {
-        synchronized (LOCK) {
-            if (sJavaBridgeCache != null) return sJavaBridgeCache;
-            sJavaBridgeCache = readAssetUtf8(context, FridaProtocol.ASSET_JAVA_BRIDGE,
-                    "// frida-java-bridge asset missing\n");
-            return sJavaBridgeCache;
-        }
-    }
-
-    private static String readAssetUtf8(Context context, String assetName, String fallback) {
-        try {
-            AssetManager am = context.getApplicationContext().getAssets();
-            try (InputStream in = am.open(assetName)) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream(32768);
-                byte[] buf = new byte[32 * 1024];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                return new String(out.toByteArray(), StandardCharsets.UTF_8);
-            }
-        } catch (Throwable t) {
-            Log.e(TAG, "Failed to load " + assetName, t);
-            return fallback;
         }
     }
 

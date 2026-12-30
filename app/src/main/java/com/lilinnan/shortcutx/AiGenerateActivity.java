@@ -10,7 +10,6 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +29,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.lilinnan.shortcutx.api.ApiDocRegistry;
 import com.lilinnan.shortcutx.data.AiConfigStore;
 import com.lilinnan.shortcutx.data.ScriptItem;
 import com.lilinnan.shortcutx.data.ScriptStore;
@@ -106,22 +106,9 @@ public class AiGenerateActivity extends BaseActivity {
             w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
             w.setStatusBarColor(Color.TRANSPARENT);
             w.setNavigationBarColor(Color.TRANSPARENT);
-            w.getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            );
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                w.setStatusBarContrastEnforced(false);
-                w.setNavigationBarContrastEnforced(false);
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                WindowManager.LayoutParams lp = w.getAttributes();
-                lp.setBlurBehindRadius(36);
-                mCurrentBlurRadius = 36;
-                w.setAttributes(lp);
-            }
+            w.setDecorFitsSystemWindows(false);
+            w.setStatusBarContrastEnforced(false);
+            w.setNavigationBarContrastEnforced(false);
         }
 
         mRoot = new FrameLayout(this);
@@ -307,7 +294,7 @@ public class AiGenerateActivity extends BaseActivity {
                 + "2. 必须定义入口函数 function main(ctx) { ... }，ctx 包含 triggerAction, functionId, isScreenLocked, foregroundApp；当通过系统分享面板触发（triggerAction == 'share'）时还有 sharedText（分享文本）、sharedMime（MIME）、sharedFiles（本地文件路径数组）。可选定义 function settings(ctx) { ... } 作为脚本设置入口。\n"
                 + "3. 可拆分辅助函数，代码简洁可靠；所有弹窗均通过 api.ui.* 调用（返回值已是原生 JS 对象/数组，无需 JSON.parse）。\n"
                 + "4. 完整可用全局对象 api 的所有方法清单（签名 : 说明）：\n"
-                + JsEditorLanguage.buildAiApiDocs()
+                + ApiDocRegistry.buildCompactAiDocs() + "\n" + ApiDocRegistry.buildUiCheatsheet()
                 + "5. 不要使用 async/await、可选链 ?.、空值合并 ??、console.log、setTimeout。\n"
                 + "6. 不要使用 api.frida.* 系列 API（Frida 注入需要其他 App 的源码与类结构，无法在 App 内生成）。\n"
                 + "7. api.* 返回值已是原生 JS 类型（字符串就是 string，可直接 trim/replace/JSON.parse）；"
@@ -367,23 +354,6 @@ public class AiGenerateActivity extends BaseActivity {
         return s.trim() + "\n";
     }
 
-    private int mCurrentBlurRadius = 0;
-
-    private void setBlurRadius(int radius) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
-        int clamped = Math.max(0, radius);
-        if (clamped == mCurrentBlurRadius) return;
-        Window w = getWindow();
-        if (w == null) return;
-        mCurrentBlurRadius = clamped;
-        try {
-            WindowManager.LayoutParams lp = w.getAttributes();
-            lp.setBlurBehindRadius(clamped);
-            w.setAttributes(lp);
-        } catch (Throwable ignored) {
-        }
-    }
-
     private void playEnterAnimation() {
         mRoot.setBackgroundColor(0x00000000);
         mCard.setAlpha(0f);
@@ -395,7 +365,7 @@ public class AiGenerateActivity extends BaseActivity {
         dim.setInterpolator(new DecelerateInterpolator());
         dim.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
-            mRoot.setBackgroundColor(Math.round(0x68 * f) << 24);
+            mRoot.setBackgroundColor(Math.round(0x88 * f) << 24);
         });
         dim.start();
 
@@ -409,13 +379,12 @@ public class AiGenerateActivity extends BaseActivity {
     private void dismissAnimated() {
         if (mClosing) return;
         mClosing = true;
-        setBlurRadius(0);
         ValueAnimator dim = ValueAnimator.ofFloat(1f, 0f);
         dim.setDuration(150);
         dim.setInterpolator(new AccelerateInterpolator());
         dim.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
-            mRoot.setBackgroundColor(Math.round(0x68 * f) << 24);
+            mRoot.setBackgroundColor(Math.round(0x88 * f) << 24);
         });
         dim.start();
 
@@ -424,7 +393,6 @@ public class AiGenerateActivity extends BaseActivity {
                 .setDuration(150)
                 .setInterpolator(new AccelerateInterpolator())
                 .withEndAction(() -> {
-                    setBlurRadius(0);
                     finish();
                     overridePendingTransition(0, 0);
                 }).start();
